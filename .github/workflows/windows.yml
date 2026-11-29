@@ -27,15 +27,7 @@ jobs:
         run: python -m pip install --upgrade pip pyinstaller
 
       - name: Tes inti proxy (relay)
-        run: python -c "import relay, winnet; print('import ok')"
-
-      - name: Build aplikasi (onedir = start cepat)
-        run: >
-          pyinstaller --noconfirm --onedir --windowed
-          --name StarDevNett
-          --icon assets/icon.ico
-          --add-data "assets;assets"
-          main.py
+        run: python -c "import relay, winnet, wps; print('import ok')"
 
       - name: Unduh platform-tools (adb)
         shell: pwsh
@@ -47,13 +39,22 @@ jobs:
             Copy-Item "pt_tmp/platform-tools/$f" platform-tools/ -ErrorAction Stop
           }
 
+      - name: Build aplikasi (adb ikut terbungkus, jadi tidak perlu ditaruh manual)
+        run: >
+          pyinstaller --noconfirm --onedir --windowed
+          --name StarDevNett
+          --icon assets/icon.ico
+          --add-data "assets;assets"
+          --add-data "platform-tools;platform-tools"
+          main.py
+
       - name: Pasang Inno Setup
         run: choco install innosetup --no-progress -y
 
       - name: Bangun installer
         shell: pwsh
         run: |
-          $ver = "1.5." + $env:GITHUB_RUN_NUMBER
+          $ver = "1.6." + $env:GITHUB_RUN_NUMBER
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$ver" installer.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC gagal" }
 

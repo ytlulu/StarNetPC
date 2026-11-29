@@ -1,7 +1,7 @@
 ; Installer StarDevNett untuk Windows (Inno Setup 6)
 ; Dibangun oleh GitHub Actions: lihat .github/workflows/windows.yml
 #ifndef AppVersion
-  #define AppVersion "1.5"
+  #define AppVersion "1.6"
 #endif
 
 [Setup]
@@ -39,8 +39,7 @@ Name: "desktopicon"; Description: "Buat ikon StarDevNett di Desktop"; GroupDescr
 [Files]
 ; aplikasi (PyInstaller onedir)
 Source: "dist\StarDevNett\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
-; adb ikut terpasang -> mode USB langsung jalan, tanpa file tambahan
-Source: "platform-tools\*"; DestDir: "{app}\platform-tools"; Flags: recursesubdirs createallsubdirs ignoreversion
+; adb sudah terbungkus di dalam aplikasi (dist\StarDevNett\_internal\platform-tools), ikut terpasang otomatis
 
 [Icons]
 Name: "{autoprograms}\StarDevNett"; Filename: "{app}\StarDevNett.exe"
@@ -51,4 +50,5 @@ Filename: "{app}\StarDevNett.exe"; Description: "Jalankan StarDevNett"; Flags: n
 
 [UninstallRun]
 ; hentikan adb server supaya folder bisa terhapus bersih
-Filename: "{app}\platform-tools\adb.exe"; Parameters: "kill-server"; Flags: runhidden skipifdoesntexist; RunOnceId: "AdbKill"
+Filename: "{app}\_internal\platform-tools\adb.exe"; Parameters: "kill-server"; Flags: runhidden skipifdoesntexist; RunOnceId: "AdbKill1"
+Filename: "{app}\platform-tools\adb.exe"; Parameters: "kill-server"; Flags: runhidden skipifdoesntexist; RunOnceId: "AdbKill2"

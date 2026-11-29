@@ -25,6 +25,7 @@ DEFAULTS = {
     "wifi_pass": "starnett123",      # password hotspot HP sumber
     "auto_reconnect": True,          # sambung ulang otomatis bila putus
     "auto_start": False,             # sambung otomatis saat aplikasi dibuka
+    "wps_hint": "",                  # (opsional) nama HP sumber untuk memilih perangkat WiFi Direct
 }
 
 
@@ -140,14 +141,28 @@ def wlan_connect(ssid, password):
 
 # ---------------- adb (mode USB) ----------------
 
-def find_adb():
+ADB_URL = "https://dl.google.com/android/repository/platform-tools-latest-windows.zip"
+
+
+def _adb_dirs():
     if getattr(sys, "frozen", False):
         here = os.path.dirname(sys.executable)
     else:
         here = os.path.dirname(os.path.abspath(__file__))
+    ds = []
+    mei = getattr(sys, "_MEIPASS", None)       # adb yang ikut terbungkus di dalam aplikasi
+    if mei:
+        ds += [os.path.join(mei, "platform-tools"), mei]
+    ds += [os.path.join(here, "platform-tools"), here,
+           os.path.join(here, "_internal", "platform-tools"),
+           os.path.join(APPDIR, "platform-tools"),   # hasil unduh otomatis
+           os.getcwd(), os.path.join(os.getcwd(), "platform-tools")]
+    return ds
+
+
+def find_adb():
     exe = "adb.exe" if IS_WIN else "adb"
-    for d in (os.path.join(here, "platform-tools"), here, os.getcwd(),
-              os.path.join(os.getcwd(), "platform-tools")):
+    for d in _adb_dirs():
         p = os.path.join(d, exe)
         if os.path.isfile(p):
             return p
@@ -156,6 +171,30 @@ def find_adb():
         if os.path.isfile(p):
             return p
     return None
+
+
+def download_adb(log=None):
+    """Cadangan terakhir bila adb tidak ikut terpasang: unduh platform-tools resmi Google ke AppData."""
+    import io
+    import urllib.request
+    import zipfile
+    try:
+        if log:
+            log("adb belum ada. Mengunduh platform-tools dari Google (sekali saja)...")
+        data = urllib.request.urlopen(ADB_URL, timeout=60).read()
+        dest = os.path.join(APPDIR, "platform-tools")
+        os.makedirs(dest, exist_ok=True)
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            for name in ("adb.exe", "AdbWinApi.dll", "AdbWinUsbApi.dll"):
+                with z.open("platform-tools/" + name) as src, open(os.path.join(dest, name), "wb") as out:
+                    out.write(src.read())
+        if log:
+            log("adb siap.")
+        return find_adb()
+    except Exception as e:
+        if log:
+            log("Gagal mengunduh adb (%s). Reinstall StarDevNett-Setup.exe agar adb ikut terpasang." % e)
+        return None
 
 
 def adb_forward(local_port, remote_port):

@@ -47,7 +47,15 @@ Push tag `v1.2` (dst.) untuk menaruh keduanya di halaman **Releases**.
   (relay lokal tidak ikut mati), dan sambung otomatis saat aplikasi dibuka.
 - **Windows: satu hasil build, berupa installer.** `StarDevNett-Setup.exe` memasang aplikasi (Start Menu, ikon Desktop,
   muncul di Settings > Apps untuk uninstall) dan sudah menyertakan adb.
-- Versi 1.5.
+- **PC: tampilan sama dengan HP.** Latar foto, kartu membulat, tombol aksen emas, kartu Download/Upload, Koneksi,
+  Total data, dan Ping seperti di app HP. PC hanya **penerima** (tidak ada mode sumber). Login SOCKS (port/user/password)
+  dipindah ke Pengaturan > Lanjutan; kartu Proxy lokal tetap sama.
+- **PC: SAMBUNG LEWAT WPS (eksperimental).** Memakai WiFi Direct Windows (WinRT lewat PowerShell) untuk menyambung ke HP
+  sumber tanpa nama/password WiFi. Belum teruji di perangkat nyata; bila gagal, pesan galat asli Windows muncul di Log.
+  Cadangannya: Jaga WiFi otomatis (nama + password hotspot di Pengaturan) dan colok kabel USB.
+- **adb ikut terbungkus di dalam aplikasi.** Installer `StarDevNett-Setup.exe` memasang semuanya; tidak perlu menaruh adb
+  manual. Kalau adb entah kenapa hilang, aplikasi mengunduhnya sendiri sebagai cadangan terakhir.
+- Versi 1.5 (Android) / 1.6 (Windows).
 
 ## Fitur v1.4
 

@@ -9,9 +9,10 @@ import time
 
 import relay
 import winnet
+import wps
 
 APP_NAME = "StarDevNett"
-VERSION = "1.5-win"
+VERSION = "1.6-win"
 
 
 def fmt_size(b):
@@ -153,7 +154,7 @@ class Controller:
             self.log("HP sumber ketemu: %s" % h)
             self._found = h
             return h, port
-        if winnet.find_adb():
+        if winnet.find_adb() or (winnet.IS_WIN and winnet.download_adb(self.log)):
             ok, msg = winnet.adb_forward(int(cfg["usb_port"]), port)
             if ok:
                 self.via = "usb"
@@ -353,11 +354,14 @@ def run_cli(argv):
     return 0
 
 
-# ======================= GUI =======================
+# ======================= GUI (tampilan sama dengan app HP) =======================
 
-BG = "#0D1117"
-CARD = "#161B22"
-STROKE = "#2A313A"
+BG = "#060914"
+CARD = "#10151D"             # kartu HP (#0D1117 transparan) di atas latar foto
+CARD_STROKE = "#2B3038"
+FIELD = "#1A1F28"
+GHOST = "#1B2029"
+GHOST_STROKE = "#3A4049"
 ACCENT = "#E0A94A"
 ACCENT_TXT = "#1A0F0A"
 TXT = "#F4F2EE"
@@ -366,15 +370,93 @@ OK = "#5FD08A"
 BAD = "#FF6B6B"
 
 
+def _rr(x1, y1, x2, y2, r):
+    """Titik poligon persegi membulat (dipakai dengan smooth=True)."""
+    return [x1 + r, y1, x1 + r, y1, x2 - r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y1 + r,
+            x2, y2 - r, x2, y2 - r, x2, y2, x2 - r, y2, x2 - r, y2, x1 + r, y2, x1 + r, y2,
+            x1, y2, x1, y2 - r, x1, y2 - r, x1, y1 + r, x1, y1 + r, x1, y1]
+
+
+class CText:
+    """Teks di Canvas dengan API .config(text=, fg=) seperti Label."""
+
+    def __init__(self, cv, item):
+        self.cv = cv
+        self.item = item
+
+    def config(self, text=None, fg=None, **kw):
+        opts = {}
+        if text is not None:
+            opts["text"] = text
+        if fg is not None:
+            opts["fill"] = fg
+        if opts:
+            self.cv.itemconfig(self.item, **opts)
+
+    configure = config
+
+
+class CButton:
+    """Tombol membulat di Canvas: primary (aksen) atau ghost (transparan), sama seperti di HP."""
+    KINDS = {"primary": (ACCENT, ACCENT, ACCENT_TXT, "#F0BC62"),
+             "ghost": (GHOST, GHOST_STROKE, TXT, "#252B36")}
+
+    def __init__(self, cv, x, y, w, h, text, kind, cmd, size=11, radius=12):
+        self.cv = cv
+        self.cmd = cmd
+        self.kind = kind
+        self.enabled = True
+        self.tag = "btn%d" % id(self)
+        self.bg = cv.create_polygon(_rr(x, y, x + w, y + h, radius), smooth=True, tags=(self.tag,))
+        self.tx = cv.create_text(x + w / 2.0, y + h / 2.0, text=text, tags=(self.tag,),
+                                 font=("Segoe UI", size, "bold"))
+        cv.tag_bind(self.tag, "<Button-1>", self._click)
+        cv.tag_bind(self.tag, "<Enter>", lambda e: self._paint(True))
+        cv.tag_bind(self.tag, "<Leave>", lambda e: self._paint(False))
+        self._paint(False)
+
+    def _paint(self, hover):
+        fill, line, fg, hov = self.KINDS[self.kind]
+        if not self.enabled:
+            fill, line, fg = "#141922", "#242A33", "#6E7480"
+        elif hover:
+            fill = hov
+        self.cv.itemconfig(self.bg, fill=fill, outline=line)
+        self.cv.itemconfig(self.tx, fill=fg)
+        try:
+            self.cv.config(cursor="hand2" if (hover and self.enabled) else "")
+        except Exception:
+            pass
+
+    def _click(self, _e):
+        if self.enabled and self.cmd:
+            self.cmd()
+
+    def set(self, text=None, kind=None, enabled=None):
+        if text is not None:
+            self.cv.itemconfig(self.tx, text=text)
+        if kind is not None:
+            self.kind = kind
+        if enabled is not None:
+            self.enabled = enabled
+        self._paint(False)
+
+
 def run_gui():
     import tkinter as tk
-    from tkinter import ttk, messagebox
+    from tkinter import messagebox
+
+    W = 460                      # lebar konten (px), sama proporsinya dengan layar HP
+    PADX = 18
+    CW = W - 2 * PADX
+    H_CONTENT = 1044
 
     root = tk.Tk()
     root.title("%s - Berbagi data seluler" % APP_NAME)
     root.configure(bg=BG)
-    root.geometry("470x830")
-    root.minsize(440, 770)
+    root.geometry("%dx%d" % (W + 18, 860))
+    root.minsize(W + 18, 560)
+    root.resizable(False, True)
     try:
         root.iconbitmap(resource_path(os.path.join("assets", "icon.ico")))
     except Exception:
@@ -385,127 +467,97 @@ def run_gui():
     ctl = Controller(lambda m: logq.put(m))
     busy = {"v": False}
 
-    def lbl(parent, text, size=9, color=MUTED, bold=False, **kw):
-        return tk.Label(parent, text=text, bg=parent["bg"], fg=color,
-                        font=("Segoe UI", size, "bold" if bold else "normal"), **kw)
+    sb = tk.Scrollbar(root, orient="vertical")
+    cv = tk.Canvas(root, width=W, bg=BG, highlightthickness=0, yscrollcommand=sb.set)
+    sb.config(command=cv.yview)
+    sb.pack(side="right", fill="y")
+    cv.pack(side="left", fill="both", expand=True)
+    cv.config(scrollregion=(0, 0, W, H_CONTENT))
+    cv.bind("<MouseWheel>", lambda e: cv.yview_scroll(int(-e.delta / 120), "units"))
+    try:
+        bg_img = tk.PhotoImage(file=resource_path(os.path.join("assets", "bg_main.png")))
+        cv.create_image(0, 0, image=bg_img, anchor="nw")
+        root._bg = bg_img
+    except Exception:
+        pass
 
-    def card(parent):
-        f = tk.Frame(parent, bg=CARD, highlightbackground=STROKE, highlightthickness=1)
-        f.pack(fill="x", padx=16, pady=6)
-        inner = tk.Frame(f, bg=CARD)
-        inner.pack(fill="x", padx=14, pady=12)
-        return inner
-
-    def entry(parent, var, show=None, width=None):
-        e = tk.Entry(parent, textvariable=var, bg="#1F2630", fg=TXT, insertbackground=TXT,
-                     relief="flat", highlightthickness=1, highlightbackground=STROKE,
-                     highlightcolor=ACCENT, font=("Segoe UI", 10), show=show or "")
+    def T(x, y, text, size=10, color=TXT, bold=False, anchor="nw", width=None):
+        kw = {"text": text, "fill": color, "anchor": anchor,
+              "font": ("Segoe UI", size, "bold" if bold else "normal")}
         if width:
-            e.config(width=width)
-        return e
+            kw["width"] = width
+        return CText(cv, cv.create_text(x, y, **kw))
 
-    # ---- header ----
-    head = tk.Frame(root, bg=BG)
-    head.pack(fill="x", padx=16, pady=(14, 4))
+    def box(x, y, w, h, r=18):
+        cv.create_polygon(_rr(x, y, x + w, y + h, r), smooth=True, fill=CARD, outline=CARD_STROKE)
+
+    # ---- header: logo + judul + tombol Pengaturan ----
     try:
         img = tk.PhotoImage(file=resource_path(os.path.join("assets", "logo.png")))
-        img = img.subsample(max(1, img.width() // 40))
-        tk.Label(head, image=img, bg=BG).pack(side="left")
+        img = img.subsample(max(1, img.width() // 36))
+        cv.create_image(PADX, 24, image=img, anchor="nw")
         root._logo = img
     except Exception:
         pass
-    ht = tk.Frame(head, bg=BG)
-    ht.pack(side="left", padx=10)
-    lbl(ht, APP_NAME, 15, TXT, True).pack(anchor="w")
-    lbl(ht, "Penerima data seluler dari HP  \u00b7  v%s" % VERSION, 9).pack(anchor="w")
+    T(PADX + 46, 22, APP_NAME, 15, TXT, True)
+    T(PADX + 46, 47, "Berbagi data seluler antar HP  \u00b7  v%s" % VERSION, 9, MUTED)
+    CButton(cv, PADX, 80, CW, 40, "\u2699  PENGATURAN", "ghost", lambda: open_settings(), size=10)
 
-    # ---- kartu sambungan ----
-    c1 = card(root)
-    lbl(c1, "SAMBUNG KE HP SUMBER", 9, TXT, True).pack(anchor="w", pady=(0, 8))
+    # ---- kartu SAMBUNG (PC penerima) ----
+    y = 210
+    box(PADX, y, CW, 216)
+    T(PADX + 16, y + 16, "SAMBUNG \u00b7 PC PENERIMA", 10, TXT, True)
+    tv_status = T(PADX + CW - 16, y + 16, "Terputus", 10, MUTED, True, anchor="ne")
+    T(PADX + 16, y + 42, "HP sumber dicari otomatis lewat WiFi Direct atau kabel USB. "
+      "Kalau WiFi hotspot HP tidak muncul di daftar WiFi, pakai tombol WPS.", 9, MUTED, width=CW - 32)
+    btn = CButton(cv, PADX + 16, y + 100, CW - 32, 46, "SAMBUNG", "primary", lambda: toggle(), size=12)
+    btn_wps = CButton(cv, PADX + 16, y + 156, CW - 32, 42, "SAMBUNG LEWAT WPS", "ghost",
+                      lambda: start_wps(), size=10)
 
-    v_port = tk.StringVar(value=str(cfg["port"]))
-    v_user = tk.StringVar(value=cfg["user"])
-    v_pass = tk.StringVar(value=cfg["pass"])
+    # ---- kartu statistik ----
+    SW = (CW - 10) // 2
+
+    def stat(x, y, w, h, title, value, sub=None, vcolor=TXT):
+        box(x, y, w, h, 14)
+        T(x + 12, y + 9, title, 8, MUTED)
+        tv = T(x + 12, y + 25, value, 13, vcolor, True)
+        ts = T(x + 12, y + 52, sub, 9, MUTED) if sub is not None else None
+        return tv, ts
+
+    y = 438
+    tv_dspeed, tv_dtotal = stat(PADX, y, SW, 76, "\u2193 Download", "0 B/s", "Total 0 B")
+    tv_uspeed, tv_utotal = stat(PADX + SW + 10, y, SW, 76, "\u2191 Upload", "0 B/s", "Total 0 B")
+    y += 86
+    tv_conn, _ = stat(PADX, y, SW, 56, "Koneksi", "0 aktif")
+    tv_all, _ = stat(PADX + SW + 10, y, SW, 56, "Total data", "0 B")
+    y += 66
+    tv_ping, tv_ping_sub = stat(PADX, y, CW, 78, "Ping", "-- ms", "Belum tersambung")
+
+    # ---- kartu proxy lokal (tetap sama seperti sebelumnya) ----
+    y += 90
+    box(PADX, y, CW, 150)
+    T(PADX + 16, y + 14, "PROXY LOKAL DI PC", 10, TXT, True)
+    T(PADX + 16, y + 44, "Port lokal", 9, MUTED)
     v_local = tk.StringVar(value=str(cfg["local_port"]))
     v_sys = tk.BooleanVar(value=bool(cfg["set_proxy"]))
+    e_local = tk.Entry(cv, textvariable=v_local, bg=FIELD, fg=TXT, insertbackground=TXT, relief="flat",
+                       highlightthickness=1, highlightbackground=GHOST_STROKE, highlightcolor=ACCENT,
+                       font=("Segoe UI", 10))
+    cv.create_window(PADX + 92, y + 40, window=e_local, anchor="nw", width=84, height=26)
+    chk = tk.Checkbutton(cv, text="Atur proxy sistem Windows otomatis (browser, Windows Update, dll)",
+                         variable=v_sys, bg=CARD, fg=TXT, selectcolor=FIELD, activebackground=CARD,
+                         activeforeground=TXT, font=("Segoe UI", 9), wraplength=CW - 44, justify="left")
+    cv.create_window(PADX + 12, y + 72, window=chk, anchor="nw")
+    T(PADX + 16, y + 114, "Aplikasi yang tidak ikut proxy sistem: set manual SOCKS5 127.0.0.1:port lokal "
+      "(tanpa login).", 8, MUTED, width=CW - 32)
 
-    lbl(c1, "HP sumber dicari otomatis (WiFi Direct atau kabel USB).", 9).pack(anchor="w", pady=(0, 2))
-
-    row = tk.Frame(c1, bg=CARD)
-    row.pack(fill="x", pady=(10, 0))
-    for i, (t, v, sh) in enumerate((("Port SOCKS", v_port, None), ("Username", v_user, None),
-                                    ("Password", v_pass, "*"))):
-        col = tk.Frame(row, bg=CARD)
-        col.pack(side="left", fill="x", expand=True, padx=(0 if i == 0 else 6, 0))
-        lbl(col, t, 9).pack(anchor="w", pady=(0, 2))
-        entry(col, v, sh, width=8).pack(fill="x", ipady=4)
-
-    # ---- kartu lokal ----
-    c2 = card(root)
-    lbl(c2, "PROXY LOKAL DI PC", 9, TXT, True).pack(anchor="w", pady=(0, 6))
-    r2 = tk.Frame(c2, bg=CARD)
-    r2.pack(fill="x")
-    lbl(r2, "Port lokal", 9).pack(side="left")
-    entry(r2, v_local, width=8).pack(side="left", padx=8, ipady=3)
-    tk.Checkbutton(c2, text="Atur proxy sistem Windows otomatis (browser, Windows Update, dll)",
-                   variable=v_sys, bg=CARD, fg=TXT, selectcolor="#1F2630",
-                   activebackground=CARD, activeforeground=TXT, font=("Segoe UI", 9),
-                   wraplength=400, justify="left").pack(anchor="w", pady=(8, 0))
-    lbl(c2, "Aplikasi yang tidak ikut proxy sistem: set manual SOCKS5 127.0.0.1:port lokal "
-            "(tanpa login).", 8, wraplength=410, justify="left").pack(anchor="w", pady=(6, 0))
-
-    # ---- tombol ----
-    bt = tk.Frame(root, bg=BG)
-    bt.pack(fill="x", padx=16, pady=(8, 2))
-    btn = tk.Button(bt, text="SAMBUNG", bg=ACCENT, fg=ACCENT_TXT, activebackground="#F0BC62",
-                    relief="flat", font=("Segoe UI", 11, "bold"), cursor="hand2",
-                    command=lambda: toggle())
-    btn.pack(fill="x", ipady=8)
-    tk.Button(bt, text="\u2699  PENGATURAN", bg="#2B3340", fg=TXT, activebackground="#38424F",
-              activeforeground=TXT, relief="flat", font=("Segoe UI", 9, "bold"), cursor="hand2",
-              command=lambda: open_settings()).pack(fill="x", pady=(6, 0), ipady=4)
-
-    # ---- status & statistik ----
-    st = card(root)
-    top = tk.Frame(st, bg=CARD)
-    top.pack(fill="x")
-    lbl(top, "Status", 8).pack(side="left")
-    tv_status = lbl(top, "Terputus", 10, MUTED, True)
-    tv_status.pack(side="left", padx=(6, 0))
-    tv_conn = lbl(top, "0 koneksi", 9, MUTED)
-    tv_conn.pack(side="right")
-
-    srow = tk.Frame(st, bg=CARD)
-    srow.pack(fill="x", pady=(8, 0))
-    cd = tk.Frame(srow, bg=CARD)
-    cd.pack(side="left", expand=True, fill="x")
-    lbl(cd, "\u2193 Download", 8, OK).pack(anchor="w")
-    tv_dspeed = lbl(cd, "0 B/s", 14, TXT, True)
-    tv_dspeed.pack(anchor="w")
-    tv_dtotal = lbl(cd, "Total 0 B", 9, MUTED)
-    tv_dtotal.pack(anchor="w")
-    cu = tk.Frame(srow, bg=CARD)
-    cu.pack(side="left", expand=True, fill="x")
-    lbl(cu, "\u2191 Upload", 8, ACCENT).pack(anchor="w")
-    tv_uspeed = lbl(cu, "0 B/s", 14, TXT, True)
-    tv_uspeed.pack(anchor="w")
-    tv_utotal = lbl(cu, "Total 0 B", 9, MUTED)
-    tv_utotal.pack(anchor="w")
-
-    tv_ping = lbl(st, "Ping: -- ms", 10, TXT, True)
-    tv_ping.pack(anchor="w", pady=(8, 0))
-    tv_ping_sub = lbl(st, "HP sumber -- ms  \u00b7  jitter 0 ms", 8, MUTED)
-    tv_ping_sub.pack(anchor="w")
-    tv_all = lbl(st, "Total data sesi: 0 B", 9, MUTED)
-    tv_all.pack(anchor="w", pady=(6, 4))
-    graph = tk.Canvas(st, height=56, bg="#0A0E14", highlightthickness=1,
-                      highlightbackground=STROKE)
-    graph.pack(fill="x")
-
-    # ---- log ----
-    logbox = tk.Text(root, height=9, bg="#0A0E14", fg=MUTED, relief="flat", font=("Consolas", 9),
-                     highlightthickness=1, highlightbackground=STROKE, wrap="word", state="disabled")
-    logbox.pack(fill="both", expand=True, padx=16, pady=(6, 14))
+    # ---- kartu log ----
+    y += 162
+    box(PADX, y, CW, 190)
+    T(PADX + 16, y + 14, "LOG", 10, TXT, True)
+    logbox = tk.Text(cv, bg="#0A0E14", fg=MUTED, relief="flat", font=("Consolas", 9), wrap="word",
+                     highlightthickness=1, highlightbackground=CARD_STROKE, state="disabled")
+    cv.create_window(PADX + 12, y + 40, window=logbox, anchor="nw", width=CW - 24, height=138)
 
     def log(msg):
         logbox.config(state="normal")
@@ -515,16 +567,9 @@ def run_gui():
 
     def read_cfg(silent=False):
         try:
-            c = winnet.load_cfg()          # termasuk pengaturan (WiFi, sambung ulang, dll)
-            c.update({
-                "port": int(v_port.get()),
-                "user": v_user.get(),
-                "pass": v_pass.get(),
-                "local_port": int(v_local.get()),
-                "set_proxy": bool(v_sys.get()),
-                "usb_port": cfg.get("usb_port", 11080),
-            })
-            if not (0 < c["port"] < 65536 and 0 < c["local_port"] < 65536):
+            c = winnet.load_cfg()          # termasuk pengaturan (WiFi, sambung ulang, port, dll)
+            c.update({"local_port": int(v_local.get()), "set_proxy": bool(v_sys.get())})
+            if not (0 < c["local_port"] < 65536):
                 raise ValueError
             return c
         except ValueError:
@@ -532,6 +577,70 @@ def run_gui():
                 messagebox.showerror(APP_NAME, "Port harus angka 1-65535.")
             return None
 
+    def set_busy(b):
+        busy["v"] = b
+        btn.set(enabled=not b)
+        btn_wps.set(enabled=(not b) and (not ctl.running))
+
+    def after_state():
+        if ctl.running:
+            btn.set(text="PUTUSKAN", kind="ghost")
+            btn_wps.set(enabled=False)
+            tv_status.config(text="Tersambung", fg=OK)
+        else:
+            btn.set(text="SAMBUNG", kind="primary")
+            btn_wps.set(enabled=True)
+            tv_status.config(text="Terputus", fg=MUTED)
+
+    def toggle():
+        if busy["v"]:
+            return
+        if ctl.running:
+            set_busy(True)
+
+            def work_stop():
+                ctl.stop()
+                wps.disconnect()
+                root.after(0, lambda: (set_busy(False), after_state()))
+            threading.Thread(target=work_stop, daemon=True).start()
+            return
+        c = read_cfg()
+        if not c:
+            return
+        winnet.save_cfg(c)
+        set_busy(True)
+        tv_status.config(text="Menyambung...", fg=ACCENT)
+
+        def work_start():
+            ctl.start(c)
+            root.after(0, lambda: (set_busy(False), after_state()))
+        threading.Thread(target=work_start, daemon=True).start()
+
+    def start_wps():
+        """WPS / WiFi Direct: sambung ke HP sumber tanpa nama & password WiFi, lalu jalankan relay."""
+        if busy["v"] or ctl.running:
+            return
+        c = read_cfg()
+        if not c:
+            return
+        winnet.save_cfg(c)
+        set_busy(True)
+        tv_status.config(text="Mencari HP (WPS)...", fg=ACCENT)
+        log("WPS: mencari HP sumber lewat WiFi Direct (eksperimental). Terima undangan di HP sumber bila muncul.")
+
+        def work():
+            host = wps.connect(lambda m: logq.put(m), hint=c.get("wps_hint", ""))
+            if host:
+                d = winnet.load_cfg()
+                d["last_host"] = host
+                winnet.save_cfg(d)
+                c["last_host"] = host
+                if not ctl.start(c):
+                    wps.disconnect()
+            root.after(0, lambda: (set_busy(False), after_state()))
+        threading.Thread(target=work, daemon=True).start()
+
+    # ---- dialog Pengaturan ----
     GUARD_TXT = {2: "Otomatis: sambung ke hotspot HP, WiFi lain diputus",
                  1: "Hanya peringatan",
                  0: "Mati"}
@@ -555,14 +664,31 @@ def run_gui():
             if ctl.cfg:
                 ctl.cfg.update(kw)      # langsung berlaku di sesi yang sedang berjalan
 
+        def sec(title):
+            f = tk.Frame(win, bg=CARD, highlightthickness=1, highlightbackground=CARD_STROKE)
+            f.pack(fill="x", padx=16, pady=(10, 0), ipadx=12, ipady=10)
+            tk.Label(f, text=title, bg=CARD, fg=TXT, font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=12)
+            return f
+
+        def note(parent, text):
+            tk.Label(parent, text=text, bg=CARD, fg=MUTED, font=("Segoe UI", 8), wraplength=390,
+                     justify="left").pack(anchor="w", padx=12, pady=(4, 0))
+
+        def field(parent, label, var, show=None, width=14):
+            col = tk.Frame(parent, bg=CARD)
+            col.pack(side="left", fill="x", expand=True, padx=(12, 0))
+            tk.Label(col, text=label, bg=CARD, fg=MUTED, font=("Segoe UI", 9)).pack(anchor="w", pady=(0, 2))
+            tk.Entry(col, textvariable=var, show=show or "", width=width, bg=FIELD, fg=TXT,
+                     insertbackground=TXT, relief="flat", highlightthickness=1,
+                     highlightbackground=GHOST_STROKE, highlightcolor=ACCENT,
+                     font=("Segoe UI", 10)).pack(fill="x", ipady=4)
+
         # -- Jaga WiFi --
-        b1 = card(win)
-        lbl(b1, "JAGA WIFI PC", 9, TXT, True).pack(anchor="w", pady=(0, 4))
-        lbl(b1, "Bila WiFi PC pindah ke jaringan lain saat memakai HP sumber:", 9, wraplength=400,
-            justify="left").pack(anchor="w")
+        b1 = sec("JAGA WIFI PC")
+        note(b1, "Bila WiFi PC pindah ke jaringan lain saat memakai HP sumber:")
         gv = {"v": int(cur.get("wifi_guard", 2))}
-        gbtn = tk.Button(b1, text=GUARD_TXT[gv["v"]], bg="#2B3340", fg=TXT, relief="flat",
-                         activebackground="#38424F", activeforeground=TXT, font=("Segoe UI", 10),
+        gbtn = tk.Button(b1, text=GUARD_TXT[gv["v"]], bg=GHOST, fg=TXT, relief="flat",
+                         activebackground="#252B36", activeforeground=TXT, font=("Segoe UI", 10),
                          cursor="hand2")
 
         def cycle():
@@ -570,96 +696,66 @@ def run_gui():
             gbtn.config(text=GUARD_TXT[gv["v"]])
             save(wifi_guard=gv["v"])
         gbtn.config(command=cycle)
-        gbtn.pack(fill="x", pady=(6, 0), ipady=5)
-
+        gbtn.pack(fill="x", padx=12, pady=(6, 0), ipady=5)
         v_ssid = tk.StringVar(value=cur.get("ssid", ""))
         v_wpass = tk.StringVar(value=cur.get("wifi_pass", ""))
-        rr = tk.Frame(b1, bg=CARD)
-        rr.pack(fill="x", pady=(10, 0))
-        for i, (t, v, sh) in enumerate((("Nama hotspot HP sumber", v_ssid, None),
-                                        ("Password hotspot", v_wpass, "*"))):
-            col = tk.Frame(rr, bg=CARD)
-            col.pack(side="left", fill="x", expand=True, padx=(0 if i == 0 else 6, 0))
-            lbl(col, t, 9).pack(anchor="w", pady=(0, 2))
-            entry(col, v, sh, width=14).pack(fill="x", ipady=4)
-        lbl(b1, "Samakan dengan nama & password WiFi di HP sumber (bawaan: DIRECT-SS-StarNett / starnett123).",
-            8, wraplength=400, justify="left").pack(anchor="w", pady=(6, 0))
+        r1 = tk.Frame(b1, bg=CARD)
+        r1.pack(fill="x", pady=(10, 0))
+        field(r1, "Nama hotspot HP sumber", v_ssid)
+        field(r1, "Password hotspot", v_wpass, "*")
+        note(b1, "Samakan dengan nama & password WiFi di HP sumber (bawaan: DIRECT-SS-StarNett / starnett123).")
+
+        # -- WPS --
+        b2 = sec("WPS (WIFI DIRECT) \u00b7 EKSPERIMENTAL")
+        v_hint = tk.StringVar(value=cur.get("wps_hint", ""))
+        r2 = tk.Frame(b2, bg=CARD)
+        r2.pack(fill="x", pady=(6, 0))
+        field(r2, "Nama HP sumber (opsional)", v_hint, width=30)
+        note(b2, "Dipakai tombol SAMBUNG LEWAT WPS untuk memilih HP bila ada beberapa perangkat WiFi Direct. "
+                 "Kosongkan untuk memilih yang pertama ketemu.")
 
         # -- Sambungan --
-        b2 = card(win)
-        lbl(b2, "SAMBUNGAN", 9, TXT, True).pack(anchor="w", pady=(0, 4))
+        b3 = sec("SAMBUNGAN")
         v_re = tk.BooleanVar(value=bool(cur.get("auto_reconnect", True)))
         v_as = tk.BooleanVar(value=bool(cur.get("auto_start", False)))
         for text, var, key in (("Sambung ulang otomatis bila koneksi ke HP sumber putus", v_re, "auto_reconnect"),
                                ("Sambung otomatis saat aplikasi dibuka", v_as, "auto_start")):
-            tk.Checkbutton(b2, text=text, variable=var, bg=CARD, fg=TXT, selectcolor="#1F2630",
+            tk.Checkbutton(b3, text=text, variable=var, bg=CARD, fg=TXT, selectcolor=FIELD,
                            activebackground=CARD, activeforeground=TXT, font=("Segoe UI", 9),
                            command=lambda k=key, v=var: save(**{k: bool(v.get())}),
-                           wraplength=400, justify="left").pack(anchor="w", pady=(2, 0))
+                           wraplength=390, justify="left").pack(anchor="w", padx=8, pady=(4, 0))
+
+        # -- Lanjutan --
+        b4 = sec("LANJUTAN \u00b7 LOGIN SOCKS KE HP SUMBER")
+        v_port = tk.StringVar(value=str(cur.get("port", 1080)))
+        v_user = tk.StringVar(value=cur.get("user", ""))
+        v_pass = tk.StringVar(value=cur.get("pass", ""))
+        r4 = tk.Frame(b4, bg=CARD)
+        r4.pack(fill="x", pady=(6, 0))
+        field(r4, "Port", v_port, width=8)
+        field(r4, "Username", v_user, width=8)
+        field(r4, "Password", v_pass, "*", width=8)
+        note(b4, "Bawaan: 1080 / yt / starnett. Ubah hanya bila HP sumber memakai login berbeda.")
 
         def close():
-            save(ssid=v_ssid.get().strip(), wifi_pass=v_wpass.get())
+            try:
+                port = int(v_port.get())
+                if not 0 < port < 65536:
+                    raise ValueError
+            except ValueError:
+                messagebox.showerror(APP_NAME, "Port harus angka 1-65535.")
+                return
+            save(ssid=v_ssid.get().strip(), wifi_pass=v_wpass.get(), wps_hint=v_hint.get().strip(),
+                 port=port, user=v_user.get(), **{"pass": v_pass.get()})
             win.destroy()
         tk.Button(win, text="SIMPAN & TUTUP", bg=ACCENT, fg=ACCENT_TXT, activebackground="#F0BC62",
                   relief="flat", font=("Segoe UI", 10, "bold"), cursor="hand2",
-                  command=close).pack(fill="x", padx=16, pady=(8, 14), ipady=6)
+                  command=close).pack(fill="x", padx=16, pady=(12, 16), ipady=7)
         win.protocol("WM_DELETE_WINDOW", close)
         win.grab_set()
 
-    def set_busy(b):
-        busy["v"] = b
-        btn.config(state="disabled" if b else "normal")
-
-    def toggle():
-        if busy["v"]:
-            return
-        if ctl.running:
-            set_busy(True)
-            def work_stop():
-                ctl.stop()
-                root.after(0, lambda: (set_busy(False), after_state()))
-            threading.Thread(target=work_stop, daemon=True).start()
-            return
-        c = read_cfg()
-        if not c:
-            return
-        winnet.save_cfg(c)
-        set_busy(True)
-        tv_status.config(text="Menyambung...", fg=ACCENT)
-        def work_start():
-            ctl.start(c)
-            root.after(0, lambda: (set_busy(False), after_state()))
-        threading.Thread(target=work_start, daemon=True).start()
-
-    def after_state():
-        if ctl.running:
-            btn.config(text="PUTUSKAN", bg="#2B3340", fg=TXT, activebackground="#38424F")
-            tv_status.config(text="Tersambung", fg=OK)
-        else:
-            btn.config(text="SAMBUNG", bg=ACCENT, fg=ACCENT_TXT, activebackground="#F0BC62")
-            tv_status.config(text="Terputus", fg=MUTED)
-
     meter = Meter()
-    hist = collections.deque(maxlen=60)  # ~30 detik terakhir (tick 500 ms)
     last = {"up": 0, "down": 0}
-
-    def draw_graph():
-        graph.delete("all")
-        w = max(graph.winfo_width(), 10)
-        h = max(graph.winfo_height(), 10)
-        if len(hist) < 2:
-            return
-        peak = max(1.0, max(max(d, u) for d, u in hist))
-        step = w / float(hist.maxlen - 1)
-        x0 = w - step * (len(hist) - 1)
-        for idx, color in ((0, OK), (1, ACCENT)):
-            pts = []
-            for k, pair in enumerate(hist):
-                pts.append(x0 + k * step)
-                pts.append(h - 3 - (h - 8) * (pair[idx] / peak))
-            graph.create_line(*pts, fill=color, width=2, smooth=True)
-        graph.create_text(w - 4, 4, text=fmt_speed(peak), fill=MUTED, anchor="ne",
-                          font=("Segoe UI", 7))
 
     def tick():
         try:
@@ -671,37 +767,39 @@ def run_gui():
             s_ = ctl.stats
             last["up"], last["down"] = s_.up, s_.down
             meter.update(s_.up, s_.down)
-            tv_conn.config(text="%d koneksi" % s_.conns)
-            hist.append((meter.down, meter.up))
+            tv_conn.config(text="%d aktif" % s_.conns)
         else:
             meter.reset()
-            tv_conn.config(text="0 koneksi")
-            if hist:
-                hist.clear()
+            tv_conn.config(text="0 aktif")
         if ctl.running:
             a = ctl.ping_net.avg()
             col = {0: OK, 1: ACCENT, 2: BAD}.get(ping_level(a), TXT)
-            tv_ping.config(text="Ping: " + ping_text(a), fg=col)
-            tv_ping_sub.config(text="HP sumber %s  \u00b7  jitter %d ms" % (ping_text(ctl.ping_hop.avg()), ctl.ping_net.jitter()))
+            tv_ping.config(text=ping_text(a), fg=col)
+            tv_ping_sub.config(text="HP sumber %s  \u00b7  jitter %d ms"
+                               % (ping_text(ctl.ping_hop.avg()), ctl.ping_net.jitter()))
         else:
-            tv_ping.config(text="Ping: -- ms", fg=TXT)
+            tv_ping.config(text="-- ms", fg=TXT)
             tv_ping_sub.config(text="Belum tersambung")
         tv_dspeed.config(text=fmt_speed(meter.down))
         tv_uspeed.config(text=fmt_speed(meter.up))
         tv_dtotal.config(text="Total " + fmt_size(last["down"]))
         tv_utotal.config(text="Total " + fmt_size(last["up"]))
-        tv_all.config(text="Total data sesi: " + fmt_size(last["up"] + last["down"]))
-        draw_graph()
+        tv_all.config(text=fmt_size(last["up"] + last["down"]))
+        # status mengikuti koneksi (mis. putus sendiri)
+        if not busy["v"]:
+            after_state()
         root.after(500, tick)
 
     def on_close():
         try:
             ctl.stop()
+            wps.disconnect()
         finally:
             root.destroy()
 
     root.protocol("WM_DELETE_WINDOW", on_close)
-    log("%s %s siap. Sambungkan WiFi ke hotspot HP (DIRECT-SS-...) lalu tekan SAMBUNG (atau cukup colok USB)." % (APP_NAME, VERSION))
+    log("%s %s siap. Tekan SAMBUNG (HP sumber dicari otomatis), atau SAMBUNG LEWAT WPS bila WiFi hotspot tidak muncul."
+        % (APP_NAME, VERSION))
     if winnet.proxy_dirty():
         try:
             winnet.restore_system_proxy()
