@@ -41,7 +41,7 @@ public class MainActivity extends Activity {
     private static final int GHOST_BG = Color.parseColor("#0FFFFFFF");
     private static final int GHOST_STROKE = Color.parseColor("#2EFFFFFF");
 
-    private Button btnS, btnC, btnW, btnBand;
+    private Button btnS, btnC, btnW;
     private WpsLink wps;
     private String wpsHost = null; // host HP sumber saat tersambung lewat WPS (WiFi Direct)
     private boolean wpsBusy = false;
@@ -129,6 +129,16 @@ public class MainActivity extends Activity {
         header.addView(titles);
         content.addView(header);
 
+        Button btnSettings = ghostButton(this, "\u2699  PENGATURAN", density);
+        btnSettings.setTextSize(12);
+        btnSettings.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                showSettings();
+            }
+        });
+        content.addView(gap(density, 10));
+        content.addView(btnSettings);
+
         View spacer = new View(this);
         content.addView(spacer, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, (int) (140 * density)));
@@ -144,23 +154,6 @@ public class MainActivity extends Activity {
         etPass = field(this, sp(), "wpass", "starnett123", density, true);
         cardShare.addView(etPass);
         cardShare.addView(gap(density, 14));
-        btnBand = ghostButton(this, "", density);
-        btnBand.setTextSize(12);
-        btnBand.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) {
-                int cur = sp().getInt("band", 1);
-                int nx = (cur == 1) ? 2 : (cur == 2) ? 0 : 1; // 2.4 -> 5 -> otomatis -> 2.4
-                sp().edit().putInt("band", nx).commit();
-                updateBandButton();
-                if (ProxyService.running) {
-                    Toast.makeText(MainActivity.this, "Berlaku setelah BAGIKAN dihentikan lalu dimulai lagi",
-                            Toast.LENGTH_LONG).show();
-                }
-            }
-        });
-        updateBandButton();
-        cardShare.addView(btnBand);
-        cardShare.addView(gap(density, 10));
         btnS = primaryButton(this, "MULAI BAGIKAN", density);
         btnS.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
@@ -494,6 +487,7 @@ public class MainActivity extends Activity {
         i.putExtra("wname", "DIRECT-SS-" + cleanName());
         i.putExtra("wpass", etPass.getText().toString());
         i.putExtra("band", sp().getInt("band", 1));
+        i.putExtra("guard", sp().getInt("tx_guard", 2));
         return i;
     }
 
@@ -505,13 +499,28 @@ public class MainActivity extends Activity {
         }
         if (!validShare()) return;
         if (ProxyService.wifiStaConnected(this)) {
-            Toast.makeText(this, "HP sumber tidak boleh tersambung ke WiFi. Putuskan WiFi-nya dulu "
-                    + "(WiFi tetap boleh menyala), lalu mulai bagikan lagi.", Toast.LENGTH_LONG).show();
-            try {
-                startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS));
-            } catch (Exception e) {
+            if (sp().getInt("tx_guard", 2) == 0) {
+                Toast.makeText(this, "Peringatan: HP sumber tersambung ke WiFi. Sebaiknya diputus.", Toast.LENGTH_LONG).show();
+            } else {
+                // putus otomatis, tunggu sebentar, lalu cek ulang
+                WifiGuard.kick(this);
+                Toast.makeText(this, "Memutus WiFi biasa...", Toast.LENGTH_SHORT).show();
+                h.postDelayed(new Runnable() {
+                    public void run() {
+                        if (ProxyService.wifiStaConnected(MainActivity.this)) {
+                            Toast.makeText(MainActivity.this, "WiFi masih tersambung. Putuskan/lupakan WiFi-nya "
+                                    + "di pengaturan (WiFi tetap boleh menyala), lalu mulai lagi.", Toast.LENGTH_LONG).show();
+                            try {
+                                startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS));
+                            } catch (Exception e) {
+                            }
+                        } else {
+                            toggleShare();
+                        }
+                    }
+                }, 1500);
+                return;
             }
-            return;
         }
         if (Build.VERSION.SDK_INT >= 23
                 && checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
@@ -521,11 +530,90 @@ public class MainActivity extends Activity {
         startSvc(shareIntent());
     }
 
-    private void updateBandButton() {
-        int b = sp().getInt("band", 1);
-        btnBand.setText(b == 1 ? "Pita WiFi: 2.4 GHz (terlihat di HP lama)"
-                : b == 2 ? "Pita WiFi: 5 GHz (cepat, HP penerima harus mendukung)"
-                : "Pita WiFi: Otomatis (dipilih Android)");
+    private String bandText(int b) {
+        return b == 1 ? "2.4 GHz (terlihat di HP lama)" : b == 2 ? "5 GHz (cepat, penerima harus mendukung)"
+                : "Otomatis (dipilih Android)";
+    }
+
+    private String txGuardText(int g) {
+        return g == 2 ? "Ketat: putus otomatis, berhenti ±4 dtk" : g == 1 ? "Normal: putus otomatis, berhenti ±10 dtk"
+                : "Hanya peringatan";
+    }
+
+    private String rxGuardText(int g) {
+        return g == 2 ? "Putus otomatis (disarankan)" : g == 1 ? "Hanya peringatan" : "Biarkan";
+    }
+
+    private Button settingRow(LinearLayout box, String label, float density) {
+        TextView t = new TextView(this);
+        t.setText(label);
+        t.setTextColor(Color.parseColor("#DDDDDD"));
+        t.setTextSize(13);
+        t.setPadding(0, (int) (10 * density), 0, (int) (4 * density));
+        box.addView(t);
+        Button b = new Button(this);
+        b.setAllCaps(false);
+        b.setTextSize(12);
+        box.addView(b);
+        return b;
+    }
+
+    /** Dialog Pengaturan: pita WiFi bagikan, aturan WiFi biasa untuk HP sumber & penerima (WPS). */
+    private void showSettings() {
+        final float density = getResources().getDisplayMetrics().density;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = (int) (18 * density);
+        box.setPadding(pad, pad / 2, pad, pad / 2);
+
+        final Button bBand = settingRow(box, "HP sumber \u2013 pita WiFi bagikan (berlaku saat bagikan dimulai ulang)", density);
+        bBand.setText(bandText(sp().getInt("band", 1)));
+        bBand.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                int cur = sp().getInt("band", 1);
+                int nx = (cur == 1) ? 2 : (cur == 2) ? 0 : 1; // 2.4 -> 5 -> otomatis
+                sp().edit().putInt("band", nx).commit();
+                bBand.setText(bandText(nx));
+            }
+        });
+
+        final Button bTx = settingRow(box, "HP sumber \u2013 jika WiFi biasa tersambung", density);
+        bTx.setText(txGuardText(sp().getInt("tx_guard", 2)));
+        bTx.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                int cur = sp().getInt("tx_guard", 2);
+                int nx = (cur == 2) ? 1 : (cur == 1) ? 0 : 2; // ketat -> normal -> peringatan
+                sp().edit().putInt("tx_guard", nx).commit();
+                bTx.setText(txGuardText(nx));
+            }
+        });
+
+        final Button bRx = settingRow(box, "HP penerima (mode WPS) \u2013 jika WiFi biasa tersambung", density);
+        bRx.setText(rxGuardText(sp().getInt("rx_guard", 2)));
+        bRx.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                int cur = sp().getInt("rx_guard", 2);
+                int nx = (cur == 2) ? 1 : (cur == 1) ? 0 : 2; // putus -> peringatan -> biarkan
+                sp().edit().putInt("rx_guard", nx).commit();
+                bRx.setText(rxGuardText(nx));
+            }
+        });
+
+        TextView note = new TextView(this);
+        note.setText("Putus otomatis memakai izin WiFi bawaan aplikasi; sebagian HP/Android baru bisa menolaknya. "
+                + "Kalau tetap tersambung, lupakan (forget) WiFi itu di pengaturan WiFi HP.");
+        note.setTextColor(Color.parseColor("#999999"));
+        note.setTextSize(11);
+        note.setPadding(0, (int) (12 * density), 0, 0);
+        box.addView(note);
+
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Pengaturan")
+                .setView(sv)
+                .setPositiveButton("Tutup", null)
+                .show();
     }
 
     /** Sambung ke HP sumber lewat WiFi Direct + WPS, lalu langsung nyalakan VPN. */
@@ -572,7 +660,17 @@ public class MainActivity extends Activity {
                 Toast.makeText(MainActivity.this, why, Toast.LENGTH_LONG).show();
             }
         });
-        wps.start();
+        if (sp().getInt("rx_guard", 2) == 2 && ProxyService.wifiStaConnected(this)) {
+            WifiGuard.kick(this);
+            btnW.setText("Memutus WiFi biasa...");
+            h.postDelayed(new Runnable() {
+                public void run() {
+                    if (wpsBusy && wps != null) wps.start();
+                }
+            }, 1500);
+        } else {
+            wps.start();
+        }
     }
 
     private void toggleConnect() {
@@ -603,6 +701,7 @@ public class MainActivity extends Activity {
         Intent i = new Intent(this, VpnClientService.class);
         i.putExtra("host", host);
         i.putExtra("p2p", wpsHost != null);
+        i.putExtra("guard", sp().getInt("rx_guard", 2));
         startSvc(i);
     }
 

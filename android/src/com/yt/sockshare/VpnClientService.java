@@ -61,6 +61,8 @@ public class VpnClientService extends VpnService {
     private String srvHost, user, pass;
     private int srvPort;
     private boolean p2p; // tersambung lewat WiFi Direct/WPS (tanpa Network WiFi biasa)
+    // Mode WPS, bila WiFi biasa tersambung: 2 = putus otomatis, 1 = hanya peringatan, 0 = biarkan
+    private int guard = 2;
     private ParcelFileDescriptor pfd;
     private FileInputStream tunIn;
     private FileOutputStream tunOut;
@@ -86,6 +88,7 @@ public class VpnClientService extends VpnService {
         srvHost = it.getStringExtra("host");
         srvPort = ProxyService.PORT;
         p2p = it.getBooleanExtra("p2p", false);
+        guard = it.getIntExtra("guard", 2);
         user = ProxyService.USER;
         pass = ProxyService.PASS;
         lastError = "";
@@ -122,6 +125,7 @@ public class VpnClientService extends VpnService {
         pingHop.reset();
         pingNet.reset();
         applyMode();
+        startWifiGuard();
         requestWifi();
         startTicker();
         pool.execute(new Runnable() {
@@ -160,6 +164,25 @@ public class VpnClientService extends VpnService {
         Network wn = wifi;
         if (!p2p && wn != null) wn.bindSocket(d);
         else protect(d);
+    }
+
+    /** Mode WPS: jaga supaya WiFi biasa tidak ikut tersambung (bikin sambungan WiFi Direct aneh/putus). */
+    private void startWifiGuard() {
+        if (!p2p || guard == 0) return;
+        hd.postDelayed(new Runnable() {
+            public void run() {
+                if (stop || !running) return;
+                if (WifiGuard.staConnected(VpnClientService.this)) {
+                    if (guard == 2) {
+                        WifiGuard.kick(VpnClientService.this);
+                        lastError = "WiFi biasa diputus otomatis (mode WPS).";
+                    } else {
+                        lastError = "Peringatan: WiFi biasa tersambung, sambungan WPS bisa tidak stabil.";
+                    }
+                }
+                hd.postDelayed(this, 2000);
+            }
+        }, 1000);
     }
 
     // Ticker: ping ke HP sumber & internet (via HP sumber), notifikasi hidup
@@ -918,6 +941,7 @@ public class VpnClientService extends VpnService {
         for (UdpFlow u : ua) u.close();
         udpTable.clear();
         clearSockPool();
+        WifiGuard.restore(this);
         try {
             if (cm != null && wcb != null) cm.unregisterNetworkCallback(wcb);
         } catch (Exception e) {

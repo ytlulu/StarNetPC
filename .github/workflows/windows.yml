@@ -57,23 +57,13 @@ jobs:
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$ver" installer.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC gagal" }
 
-      - name: Zip portable (opsional, sudah termasuk adb)
-        shell: pwsh
-        run: |
-          Copy-Item -Recurse platform-tools dist/StarDevNett/platform-tools
-          Compress-Archive -Path dist/StarDevNett -DestinationPath ../out/StarDevNett-Portable.zip
-
       - uses: actions/upload-artifact@v4
         with:
           name: StarDevNett-Windows
-          path: |
-            out/StarDevNett-Setup.exe
-            out/StarDevNett-Portable.zip
+          path: out/StarDevNett-Setup.exe
 
       - name: Release (tag v*)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            out/StarDevNett-Setup.exe
-            out/StarDevNett-Portable.zip
+          files: out/StarDevNett-Setup.exe

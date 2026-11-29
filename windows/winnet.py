@@ -19,6 +19,12 @@ DEFAULTS = {
     "local_port": 10808,
     "set_proxy": True,
     "usb_port": 11080,
+    # --- Pengaturan ---
+    "wifi_guard": 2,                 # 2 = otomatis (sambung ke hotspot HP, WiFi lain diputus), 1 = peringatan, 0 = mati
+    "ssid": "DIRECT-SS-StarNett",    # nama hotspot WiFi Direct HP sumber
+    "wifi_pass": "starnett123",      # password hotspot HP sumber
+    "auto_reconnect": True,          # sambung ulang otomatis bila putus
+    "auto_start": False,             # sambung otomatis saat aplikasi dibuka
 }
 
 
@@ -71,6 +77,65 @@ def candidate_hosts():
     except Exception:
         pass
     return c
+
+
+# ---------------- WiFi PC (netsh wlan) ----------------
+
+def wlan_ssid():
+    """SSID WiFi yang sedang tersambung di PC, atau "" bila tidak tersambung."""
+    if not IS_WIN:
+        return ""
+    try:
+        out = _run(["netsh", "wlan", "show", "interfaces"]).stdout
+        for ln in out.splitlines():
+            m = re.match(r"^\s*SSID\s*:\s*(.+?)\s*$", ln)   # bukan "BSSID"
+            if m:
+                return m.group(1)
+    except Exception:
+        pass
+    return ""
+
+
+def _profile_xml(ssid, password):
+    from xml.sax.saxutils import escape
+    return (
+        '<?xml version="1.0"?>'
+        '<WLANProfile xmlns="http://www.microsoft.com/networking/WLAN/profile/v1">'
+        "<name>%(s)s</name><SSIDConfig><SSID><name>%(s)s</name></SSID></SSIDConfig>"
+        "<connectionType>ESS</connectionType><connectionMode>auto</connectionMode>"
+        "<MSM><security><authEncryption><authentication>WPA2PSK</authentication>"
+        "<encryption>AES</encryption><useOneX>false</useOneX></authEncryption>"
+        "<sharedKey><keyType>passphrase</keyType><protected>false</protected>"
+        "<keyMaterial>%(p)s</keyMaterial></sharedKey></security></MSM></WLANProfile>"
+    ) % {"s": escape(ssid), "p": escape(password)}
+
+
+def wlan_connect(ssid, password):
+    """Buat/perbarui profil WiFi lalu sambungkan. Return (ok, pesan). Tanpa hak admin."""
+    if not IS_WIN:
+        return False, "hanya untuk Windows"
+    if not ssid:
+        return False, "nama hotspot belum diisi"
+    path = os.path.join(APPDIR, "wlan_profile.xml")
+    try:
+        if password:
+            os.makedirs(APPDIR, exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(_profile_xml(ssid, password))
+            try:
+                r = _run(["netsh", "wlan", "add", "profile", "filename=" + path, "user=current"])
+            finally:
+                try:
+                    os.remove(path)     # jangan tinggalkan password di disk
+                except OSError:
+                    pass
+            if r.returncode != 0:
+                return False, ((r.stdout or r.stderr or "").strip() or "gagal membuat profil WiFi")[:200]
+        r = _run(["netsh", "wlan", "connect", "name=" + ssid, "ssid=" + ssid])
+        msg = ((r.stdout or r.stderr or "").strip())[:200]
+        return r.returncode == 0, msg
+    except Exception as e:
+        return False, str(e)
 
 
 # ---------------- adb (mode USB) ----------------

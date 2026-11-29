@@ -15,7 +15,7 @@ Satu repo, dua output. Push ke GitHub → tab **Actions**:
 | Workflow | Hasil (artifact / Releases) |
 |---|---|
 | Build Android APK | `StarDevNett-Android.apk` |
-| Build Windows Installer | `StarDevNett-Setup.exe` (installer) + `StarDevNett-Portable.zip` |
+| Build Windows Installer | `StarDevNett-Setup.exe` (installer, sudah termasuk adb) |
 
 Push tag `v1.2` (dst.) untuk menaruh keduanya di halaman **Releases**.
 
@@ -38,6 +38,15 @@ Push tag `v1.2` (dst.) untuk menaruh keduanya di halaman **Releases**.
 - **HP sumber wajib pakai data seluler.** WiFi boleh menyala (untuk WiFi Direct) tapi tidak boleh tersambung ke
   WiFi mana pun: bagikan ditolak bila HP masih tersambung WiFi, dan berhenti otomatis bila tersambung saat berjalan.
   Koneksi keluar (TCP, UDP, DNS, ping) selalu diikat ke jaringan seluler dan tidak pernah jatuh ke WiFi.
+- **Tombol Pengaturan (HP Android).** Mengatur: pita WiFi bagikan (2.4 / 5 GHz / Otomatis); aturan HP sumber bila WiFi
+  biasa tersambung (Ketat / Normal / Hanya peringatan); aturan HP penerima mode WPS (Putus otomatis / Hanya peringatan /
+  Biarkan). Bawaan: Ketat dan Putus otomatis. Mode WPS kini memutus WiFi biasa sebelum menyambung dan menjaganya
+  selama sesi, lalu mengaktifkan lagi WiFi yang tadi diputus saat selesai.
+- **PC (Windows): tombol Pengaturan.** Jaga WiFi PC (Otomatis: sambung ke hotspot HP sumber lewat `netsh` dan putus
+  WiFi lain / Hanya peringatan / Mati), nama + password hotspot HP, sambung ulang otomatis bila koneksi ke HP putus
+  (relay lokal tidak ikut mati), dan sambung otomatis saat aplikasi dibuka.
+- **Windows: satu hasil build, berupa installer.** `StarDevNett-Setup.exe` memasang aplikasi (Start Menu, ikon Desktop,
+  muncul di Settings > Apps untuk uninstall) dan sudah menyertakan adb.
 - Versi 1.5.
 
 ## Fitur v1.4

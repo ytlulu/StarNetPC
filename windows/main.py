@@ -110,11 +110,8 @@ class Controller:
         self._up = None
         self._ping_gen = 0
 
-    def resolve_host(self, cfg):
-        """Otomatis: HP terakhir -> WiFi Direct/gateway -> kabel USB (adb). Return (host, port)."""
-        port = int(cfg["port"])
-        self.via = "wifi"
-        self.log("Mencari HP sumber...")
+    def _probe_candidates(self, cfg, port, timeout=1.2):
+        """Coba HP terakhir, lalu 192.168.49.1 dan gateway. Return host atau None."""
         cands = []
         last = (cfg.get("last_host") or "").strip()
         if last:
@@ -123,10 +120,39 @@ class Controller:
             if h not in cands:
                 cands.append(h)
         for h in cands:
-            if relay.probe(h, port, 1.2):
-                self.log("HP sumber ketemu: %s" % h)
-                self._found = h
-                return h, port
+            if relay.probe(h, port, timeout):
+                return h
+        return None
+
+    def _join_hotspot(self, cfg, port):
+        """WiFi PC -> hotspot HP sumber (otomatis). Return host bila HP ketemu."""
+        ssid = (cfg.get("ssid") or "").strip()
+        if not (winnet.IS_WIN and ssid and int(cfg.get("wifi_guard", 2)) == 2):
+            return None
+        if winnet.wlan_ssid() != ssid:
+            self.log("Menyambungkan WiFi PC ke hotspot HP (%s)..." % ssid)
+            ok, msg = winnet.wlan_connect(ssid, cfg.get("wifi_pass", ""))
+            if not ok:
+                self.log("Gagal menyambung WiFi: %s" % (msg or "hotspot HP belum menyala / di luar jangkauan"))
+                return None
+        for _ in range(10):                  # tunggu tersambung + dapat IP (DHCP), maks ~15 dtk
+            time.sleep(1.5)
+            if winnet.wlan_ssid() == ssid:
+                h = self._probe_candidates(cfg, port)
+                if h:
+                    return h
+        return None
+
+    def resolve_host(self, cfg):
+        """Otomatis: HP terakhir -> WiFi Direct/gateway -> sambung WiFi ke hotspot HP -> kabel USB (adb)."""
+        port = int(cfg["port"])
+        self.via = "wifi"
+        self.log("Mencari HP sumber...")
+        h = self._probe_candidates(cfg, port) or self._join_hotspot(cfg, port)
+        if h:
+            self.log("HP sumber ketemu: %s" % h)
+            self._found = h
+            return h, port
         if winnet.find_adb():
             ok, msg = winnet.adb_forward(int(cfg["usb_port"]), port)
             if ok:
@@ -134,8 +160,8 @@ class Controller:
                 self.log("HP sumber ketemu lewat kabel USB.")
                 self._found = ""
                 return "127.0.0.1", int(cfg["usb_port"])
-        self.log("HP sumber tidak ketemu. Sambungkan WiFi ke hotspot HP (DIRECT-SS-...) "
-                 "atau colok kabel USB (USB debugging aktif), dan pastikan 'MULAI BAGIKAN' aktif di HP.")
+        self.log("HP sumber tidak ketemu. Pastikan 'MULAI BAGIKAN' aktif di HP, lalu sambungkan WiFi PC ke hotspot HP "
+                 "(%s) atau colok kabel USB (USB debugging aktif)." % (cfg.get("ssid") or "DIRECT-SS-..."))
         return None, 0
 
     def start(self, cfg):
@@ -195,10 +221,54 @@ class Controller:
         self.ping_net.clear()
         self._ping_gen += 1
         threading.Thread(target=self._ping_loop, args=(self._ping_gen,), daemon=True).start()
+        threading.Thread(target=self._guard_loop, args=(self._ping_gen,), daemon=True).start()
         self.log("Tersambung. Relay lokal 127.0.0.1:%s (HTTP + SOCKS5)" % cfg["local_port"])
         return True
 
+    def _guard_loop(self, gen):
+        """Jaga WiFi PC: tetap di hotspot HP sumber, jangan pindah ke WiFi lain (hanya mode WiFi)."""
+        next_try = 0.0
+        warned = None
+        while self.running and gen == self._ping_gen:
+            for _ in range(8):              # tidur 4 dtk, tapi responsif saat stop
+                if not self.running or gen != self._ping_gen:
+                    return
+                time.sleep(0.5)
+            cfg = self.cfg or {}
+            mode = int(cfg.get("wifi_guard", 2))
+            ssid = (cfg.get("ssid") or "").strip()
+            if self.via != "wifi" or mode == 0 or not ssid or not winnet.IS_WIN:
+                continue
+            cur = winnet.wlan_ssid()
+            if cur == ssid:
+                warned = None
+                continue
+            if mode == 2:
+                if time.time() >= next_try:
+                    next_try = time.time() + 12
+                    self.log("WiFi PC %s. Menyambung ulang ke hotspot HP (%s)..."
+                             % (("pindah ke '%s'" % cur) if cur else "terputus", ssid))
+                    ok, msg = winnet.wlan_connect(ssid, cfg.get("wifi_pass", ""))
+                    if not ok:
+                        self.log("Gagal: %s" % (msg or "hotspot HP tidak terlihat"))
+            elif cur and cur != warned:
+                warned = cur
+                self.log("Peringatan: WiFi PC tersambung ke '%s', bukan hotspot HP (%s). Sambungan bisa putus." % (cur, ssid))
+
+    def _reconnect(self):
+        """Cari HP sumber lagi dan arahkan relay ke alamat baru tanpa memutus proxy lokal."""
+        cfg = self.cfg or {}
+        self.log("Koneksi ke HP sumber putus. Menyambung ulang...")
+        host, port = self.resolve_host(cfg)
+        if not host or self._up is None:
+            return False
+        self._up.host, self._up.port = host, port
+        self.host = "%s:%d" % (host, port)
+        self.log("Tersambung kembali ke HP sumber (%s)." % self.host)
+        return True
+
     def _ping_loop(self, gen):
+        fails = 0
         while self.running and gen == self._ping_gen:
             up = self._up
             if up is None:
@@ -209,8 +279,20 @@ class Controller:
                 s = socket.create_connection((up.host, up.port), timeout=3)
                 s.close()
                 self.ping_hop.add(int((time.time() - t0) * 1000))
+                fails = 0
             except OSError:
                 self.ping_hop.add(-1)
+                fails += 1
+                if fails >= 3 and (self.cfg or {}).get("auto_reconnect", True):
+                    if self._reconnect():
+                        fails = 0
+                    else:
+                        fails = 0
+                        for _ in range(10):     # jeda 5 dtk sebelum mencoba lagi
+                            if not self.running or gen != self._ping_gen:
+                                return
+                            time.sleep(0.5)
+                    continue
             # 2) internet: SOCKS5 CONNECT 1.1.1.1:443 lewat HP sumber (end-to-end)
             t1 = time.time()
             try:
@@ -291,8 +373,8 @@ def run_gui():
     root = tk.Tk()
     root.title("%s - Berbagi data seluler" % APP_NAME)
     root.configure(bg=BG)
-    root.geometry("470x780")
-    root.minsize(440, 720)
+    root.geometry("470x830")
+    root.minsize(440, 770)
     try:
         root.iconbitmap(resource_path(os.path.join("assets", "icon.ico")))
     except Exception:
@@ -379,6 +461,9 @@ def run_gui():
                     relief="flat", font=("Segoe UI", 11, "bold"), cursor="hand2",
                     command=lambda: toggle())
     btn.pack(fill="x", ipady=8)
+    tk.Button(bt, text="\u2699  PENGATURAN", bg="#2B3340", fg=TXT, activebackground="#38424F",
+              activeforeground=TXT, relief="flat", font=("Segoe UI", 9, "bold"), cursor="hand2",
+              command=lambda: open_settings()).pack(fill="x", pady=(6, 0), ipady=4)
 
     # ---- status & statistik ----
     st = card(root)
@@ -430,15 +515,15 @@ def run_gui():
 
     def read_cfg(silent=False):
         try:
-            c = {
-                "last_host": winnet.load_cfg().get("last_host", ""),
+            c = winnet.load_cfg()          # termasuk pengaturan (WiFi, sambung ulang, dll)
+            c.update({
                 "port": int(v_port.get()),
                 "user": v_user.get(),
                 "pass": v_pass.get(),
                 "local_port": int(v_local.get()),
                 "set_proxy": bool(v_sys.get()),
                 "usb_port": cfg.get("usb_port", 11080),
-            }
+            })
             if not (0 < c["port"] < 65536 and 0 < c["local_port"] < 65536):
                 raise ValueError
             return c
@@ -446,6 +531,80 @@ def run_gui():
             if not silent:
                 messagebox.showerror(APP_NAME, "Port harus angka 1-65535.")
             return None
+
+    GUARD_TXT = {2: "Otomatis: sambung ke hotspot HP, WiFi lain diputus",
+                 1: "Hanya peringatan",
+                 0: "Mati"}
+
+    def open_settings():
+        win = tk.Toplevel(root)
+        win.title("Pengaturan")
+        win.configure(bg=BG)
+        win.resizable(False, False)
+        win.transient(root)
+        try:
+            win.iconbitmap(resource_path(os.path.join("assets", "icon.ico")))
+        except Exception:
+            pass
+        cur = winnet.load_cfg()
+
+        def save(**kw):
+            d = winnet.load_cfg()
+            d.update(kw)
+            winnet.save_cfg(d)
+            if ctl.cfg:
+                ctl.cfg.update(kw)      # langsung berlaku di sesi yang sedang berjalan
+
+        # -- Jaga WiFi --
+        b1 = card(win)
+        lbl(b1, "JAGA WIFI PC", 9, TXT, True).pack(anchor="w", pady=(0, 4))
+        lbl(b1, "Bila WiFi PC pindah ke jaringan lain saat memakai HP sumber:", 9, wraplength=400,
+            justify="left").pack(anchor="w")
+        gv = {"v": int(cur.get("wifi_guard", 2))}
+        gbtn = tk.Button(b1, text=GUARD_TXT[gv["v"]], bg="#2B3340", fg=TXT, relief="flat",
+                         activebackground="#38424F", activeforeground=TXT, font=("Segoe UI", 10),
+                         cursor="hand2")
+
+        def cycle():
+            gv["v"] = {2: 1, 1: 0, 0: 2}[gv["v"]]
+            gbtn.config(text=GUARD_TXT[gv["v"]])
+            save(wifi_guard=gv["v"])
+        gbtn.config(command=cycle)
+        gbtn.pack(fill="x", pady=(6, 0), ipady=5)
+
+        v_ssid = tk.StringVar(value=cur.get("ssid", ""))
+        v_wpass = tk.StringVar(value=cur.get("wifi_pass", ""))
+        rr = tk.Frame(b1, bg=CARD)
+        rr.pack(fill="x", pady=(10, 0))
+        for i, (t, v, sh) in enumerate((("Nama hotspot HP sumber", v_ssid, None),
+                                        ("Password hotspot", v_wpass, "*"))):
+            col = tk.Frame(rr, bg=CARD)
+            col.pack(side="left", fill="x", expand=True, padx=(0 if i == 0 else 6, 0))
+            lbl(col, t, 9).pack(anchor="w", pady=(0, 2))
+            entry(col, v, sh, width=14).pack(fill="x", ipady=4)
+        lbl(b1, "Samakan dengan nama & password WiFi di HP sumber (bawaan: DIRECT-SS-StarNett / starnett123).",
+            8, wraplength=400, justify="left").pack(anchor="w", pady=(6, 0))
+
+        # -- Sambungan --
+        b2 = card(win)
+        lbl(b2, "SAMBUNGAN", 9, TXT, True).pack(anchor="w", pady=(0, 4))
+        v_re = tk.BooleanVar(value=bool(cur.get("auto_reconnect", True)))
+        v_as = tk.BooleanVar(value=bool(cur.get("auto_start", False)))
+        for text, var, key in (("Sambung ulang otomatis bila koneksi ke HP sumber putus", v_re, "auto_reconnect"),
+                               ("Sambung otomatis saat aplikasi dibuka", v_as, "auto_start")):
+            tk.Checkbutton(b2, text=text, variable=var, bg=CARD, fg=TXT, selectcolor="#1F2630",
+                           activebackground=CARD, activeforeground=TXT, font=("Segoe UI", 9),
+                           command=lambda k=key, v=var: save(**{k: bool(v.get())}),
+                           wraplength=400, justify="left").pack(anchor="w", pady=(2, 0))
+
+        def close():
+            save(ssid=v_ssid.get().strip(), wifi_pass=v_wpass.get())
+            win.destroy()
+        tk.Button(win, text="SIMPAN & TUTUP", bg=ACCENT, fg=ACCENT_TXT, activebackground="#F0BC62",
+                  relief="flat", font=("Segoe UI", 10, "bold"), cursor="hand2",
+                  command=close).pack(fill="x", padx=16, pady=(8, 14), ipady=6)
+        win.protocol("WM_DELETE_WINDOW", close)
+        win.grab_set()
 
     def set_busy(b):
         busy["v"] = b
@@ -550,6 +709,8 @@ def run_gui():
         except Exception:
             pass
     tick()
+    if cfg.get("auto_start"):
+        root.after(1200, toggle)     # Pengaturan: sambung otomatis saat dibuka
     root.mainloop()
 
 

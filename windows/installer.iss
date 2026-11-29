@@ -22,6 +22,11 @@ UninstallDisplayIcon={app}\StarDevNett.exe
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+DisableWelcomePage=no
+DisableDirPage=no
+UninstallDisplayName=StarDevNett
+UninstallFilesDir={app}\uninstall
+ShowLanguageDialog=no
 CloseApplications=yes
 RestartApplications=no
 
@@ -29,7 +34,7 @@ RestartApplications=no
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "Buat ikon di Desktop"; GroupDescription: "Pintasan:"
+Name: "desktopicon"; Description: "Buat ikon StarDevNett di Desktop"; GroupDescription: "Pintasan:"
 
 [Files]
 ; aplikasi (PyInstaller onedir)

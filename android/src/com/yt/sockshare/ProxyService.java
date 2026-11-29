@@ -76,6 +76,8 @@ public class ProxyService extends Service {
         if (wn != null && wn.length() > 0) fixedName = wn;
         if (wp != null && wp.length() >= 8) fixedPass = wp;
         band = intent.getIntExtra("band", 1);
+        guard = intent.getIntExtra("guard", 2);
+        wifiStrikes = 0;
 
         lastError = "";
         conns.set(0);
@@ -195,37 +197,27 @@ public class ProxyService extends Service {
 
     /** True bila HP tersambung ke WiFi biasa (bukan grup WiFi Direct milik kita). */
     public static boolean wifiStaConnected(Context c) {
-        try {
-            ConnectivityManager m = (ConnectivityManager) c.getSystemService(Context.CONNECTIVITY_SERVICE);
-            Network[] ns = m.getAllNetworks();
-            for (int i = 0; i < ns.length; i++) {
-                NetworkCapabilities nc = m.getNetworkCapabilities(ns[i]);
-                if (nc != null && nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return true;
-            }
-        } catch (Exception e) {
-        }
-        return false;
+        return WifiGuard.staConnected(c);
     }
 
     /**
      * HP sumber harus memakai data seluler: WiFi boleh menyala (untuk WiFi Direct) tapi tidak boleh
-     * tersambung ke WiFi mana pun. Coba putuskan (Android 9-); bila tetap tersambung ~10 dtk, berhenti.
+     * tersambung ke WiFi mana pun. Sesuai pengaturan: putus otomatis, lalu berhenti bila tetap tersambung.
      */
     private void checkNoWifi() {
-        if (!wifiStaConnected(this)) {
+        if (!WifiGuard.staConnected(this)) {
             wifiStrikes = 0;
             return;
         }
         wifiStrikes++;
-        lastError = "HP tersambung ke WiFi. Putuskan WiFi-nya (WiFi boleh menyala), bagikan hanya lewat data seluler.";
-        if (Build.VERSION.SDK_INT < 29) {
-            try {
-                WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
-                wm.disconnect();
-            } catch (Exception e) {
-            }
+        if (guard == 0) {
+            lastError = "Peringatan: HP sumber tersambung ke WiFi. Putuskan WiFi-nya, bagikan hanya lewat data seluler.";
+            return;
         }
-        if (wifiStrikes >= 5) {
+        lastError = "HP tersambung ke WiFi, mencoba memutus... (bagikan hanya lewat data seluler)";
+        WifiGuard.kick(this);
+        int limit = (guard == 2) ? 2 : 5;
+        if (wifiStrikes >= limit) {
             lastError = "Berhenti otomatis: HP sumber tersambung ke WiFi. Putuskan WiFi, lalu mulai lagi.";
             cleanup(true);
         }
@@ -318,6 +310,8 @@ public class ProxyService extends Service {
     private String fixedPass = "starnett123";
     // Pita grup WiFi Direct: 1 = 2.4 GHz (terlihat di HP lama), 2 = 5 GHz (lebih cepat), 0 = otomatis
     private int band = 1;
+    // Jika WiFi biasa tersambung: 2 = Ketat (putus, berhenti ~4 dtk), 1 = Normal (putus, berhenti ~10 dtk), 0 = hanya peringatan
+    private int guard = 2;
 
     private boolean createFixed(WifiP2pManager.ActionListener l) {
         if (Build.VERSION.SDK_INT < 29) {
@@ -404,6 +398,7 @@ public class ProxyService extends Service {
 
     private synchronized void cleanup(boolean stopSvc) {
         running = false;
+        WifiGuard.restore(this);
         inst = null;
         stopGroup();
         if (server != null) {
