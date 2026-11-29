@@ -75,6 +75,7 @@ public class ProxyService extends Service {
         String wp = intent.getStringExtra("wpass");
         if (wn != null && wn.length() > 0) fixedName = wn;
         if (wp != null && wp.length() >= 8) fixedPass = wp;
+        band = intent.getIntExtra("band", 1);
 
         lastError = "";
         conns.set(0);
@@ -155,7 +156,8 @@ public class ProxyService extends Service {
                     Socket s = new Socket();
                     int ms = -1;
                     try {
-                        if (net != null) net.bindSocket(s);
+                        if (net == null) throw new Exception("seluler belum siap"); // jangan ping lewat WiFi
+                        net.bindSocket(s);
                         s.connect(new InetSocketAddress("1.1.1.1", 443), 3000);
                         ms = (int) ((System.nanoTime() - t0) / 1000000L);
                     } catch (Exception e) {
@@ -181,10 +183,52 @@ public class ProxyService extends Service {
                 if (!running) return;
                 meter.update(upBytes.get(), downBytes.get());
                 refreshClients();
+                checkNoWifi();
+                if (!running) return;
                 updateNotification();
                 hd.postDelayed(this, 2000);
             }
         }, 2000);
+    }
+
+    private int wifiStrikes = 0;
+
+    /** True bila HP tersambung ke WiFi biasa (bukan grup WiFi Direct milik kita). */
+    public static boolean wifiStaConnected(Context c) {
+        try {
+            ConnectivityManager m = (ConnectivityManager) c.getSystemService(Context.CONNECTIVITY_SERVICE);
+            Network[] ns = m.getAllNetworks();
+            for (int i = 0; i < ns.length; i++) {
+                NetworkCapabilities nc = m.getNetworkCapabilities(ns[i]);
+                if (nc != null && nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return true;
+            }
+        } catch (Exception e) {
+        }
+        return false;
+    }
+
+    /**
+     * HP sumber harus memakai data seluler: WiFi boleh menyala (untuk WiFi Direct) tapi tidak boleh
+     * tersambung ke WiFi mana pun. Coba putuskan (Android 9-); bila tetap tersambung ~10 dtk, berhenti.
+     */
+    private void checkNoWifi() {
+        if (!wifiStaConnected(this)) {
+            wifiStrikes = 0;
+            return;
+        }
+        wifiStrikes++;
+        lastError = "HP tersambung ke WiFi. Putuskan WiFi-nya (WiFi boleh menyala), bagikan hanya lewat data seluler.";
+        if (Build.VERSION.SDK_INT < 29) {
+            try {
+                WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                wm.disconnect();
+            } catch (Exception e) {
+            }
+        }
+        if (wifiStrikes >= 5) {
+            lastError = "Berhenti otomatis: HP sumber tersambung ke WiFi. Putuskan WiFi, lalu mulai lagi.";
+            cleanup(true);
+        }
     }
 
     private void refreshClients() {
@@ -272,6 +316,8 @@ public class ProxyService extends Service {
     // Nama & password tetap (Android 10+) supaya HP B otomatis tersambung lagi
     private String fixedName = "DIRECT-SS-StarNett";
     private String fixedPass = "starnett123";
+    // Pita grup WiFi Direct: 1 = 2.4 GHz (terlihat di HP lama), 2 = 5 GHz (lebih cepat), 0 = otomatis
+    private int band = 1;
 
     private boolean createFixed(WifiP2pManager.ActionListener l) {
         if (Build.VERSION.SDK_INT < 29) {
@@ -283,6 +329,14 @@ public class ProxyService extends Service {
             Object b = bc.newInstance();
             bc.getMethod("setNetworkName", String.class).invoke(b, fixedName);
             bc.getMethod("setPassphrase", String.class).invoke(b, fixedPass);
+            if (band != 0) {
+                try {
+                    // GROUP_OWNER_BAND_2GHZ = 1, GROUP_OWNER_BAND_5GHZ = 2
+                    bc.getMethod("setGroupOperatingBand", int.class).invoke(b, band);
+                } catch (Exception ignore) {
+                    lastError = "Pita WiFi tidak bisa dipaksa di HP ini (pakai otomatis).";
+                }
+            }
             Object cfg = bc.getMethod("build").invoke(b);
             Method m = WifiP2pManager.class.getMethod("createGroup",
                     WifiP2pManager.Channel.class, WifiP2pConfig.class, WifiP2pManager.ActionListener.class);

@@ -60,6 +60,7 @@ public class VpnClientService extends VpnService {
 
     private String srvHost, user, pass;
     private int srvPort;
+    private boolean p2p; // tersambung lewat WiFi Direct/WPS (tanpa Network WiFi biasa)
     private ParcelFileDescriptor pfd;
     private FileInputStream tunIn;
     private FileOutputStream tunOut;
@@ -84,6 +85,7 @@ public class VpnClientService extends VpnService {
         if (it == null || running) return START_NOT_STICKY;
         srvHost = it.getStringExtra("host");
         srvPort = ProxyService.PORT;
+        p2p = it.getBooleanExtra("p2p", false);
         user = ProxyService.USER;
         pass = ProxyService.PASS;
         lastError = "";
@@ -147,6 +149,19 @@ public class VpnClientService extends VpnService {
         }
     }
 
+    /** Ikat socket ke WiFi (bukan lewat VPN). Mode WPS/P2P tak punya Network WiFi -> pakai protect(). */
+    private void bindWifi(Socket s) throws IOException {
+        Network wn = wifi;
+        if (!p2p && wn != null) wn.bindSocket(s);
+        else protect(s);
+    }
+
+    private void bindWifi(DatagramSocket d) throws IOException {
+        Network wn = wifi;
+        if (!p2p && wn != null) wn.bindSocket(d);
+        else protect(d);
+    }
+
     // Ticker: ping ke HP sumber & internet (via HP sumber), notifikasi hidup
     private void startTicker() {
         pool.execute(new Runnable() {
@@ -156,8 +171,7 @@ public class VpnClientService extends VpnService {
                     int hop = -1;
                     Socket s = new Socket();
                     try {
-                        Network wn = wifi;
-                        if (wn != null) wn.bindSocket(s);
+                        bindWifi(s);
                         long t0 = System.nanoTime();
                         s.connect(new InetSocketAddress(srvHost, srvPort), 3000);
                         hop = (int) ((System.nanoTime() - t0) / 1000000L);
@@ -516,13 +530,11 @@ public class VpnClientService extends VpnService {
 
     private final UdpFlow.Binder udpBinder = new UdpFlow.Binder() {
         public void bindTcp(Socket s) throws IOException {
-            Network wn = wifi;
-            if (wn != null) wn.bindSocket(s); // paksa lewat WiFi hotspot
+            bindWifi(s); // paksa lewat WiFi hotspot / WiFi Direct
         }
 
         public void bindUdp(DatagramSocket d) throws IOException {
-            Network wn = wifi;
-            if (wn != null) wn.bindSocket(d);
+            bindWifi(d);
         }
     };
 
@@ -579,12 +591,168 @@ public class VpnClientService extends VpnService {
 
     // ---------------- SOCKS5 klien ----------------
 
-    private Socket socksConnect(int ip, int port) throws IOException {
+    // ---- pool koneksi pra-autentikasi: hemat 1 round-trip per koneksi baru ----
+    private static final long POOL_MAX_AGE = 8000L;  // server HP menutup handshake yang diam > 15 dtk
+    private static final long POOL_IDLE_AFTER = 20000L;
+    private static final int POOL_SIZE = 3;
+    private final ArrayList<Object[]> sockPool = new ArrayList<Object[]>(); // {Socket, Long}
+    private volatile long lastConnectAt = 0;
+    private volatile boolean refilling = false;
+
+    private void poolClose(Socket s) {
+        try {
+            s.close();
+        } catch (Exception e) {
+        }
+    }
+
+    private boolean poolAlive(Socket s) {
+        // Soket pool seharusnya diam. Terbaca -1 = ditutup HP; ada data = aneh -> buang.
+        try {
+            s.setSoTimeout(1);
+            int r = s.getInputStream().read();
+            return false;
+        } catch (java.net.SocketTimeoutException e) {
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private Socket takePooled() {
+        long now = System.currentTimeMillis();
+        while (true) {
+            Object[] e;
+            synchronized (sockPool) {
+                if (sockPool.isEmpty()) return null;
+                e = sockPool.remove(sockPool.size() - 1);
+            }
+            Socket s = (Socket) e[0];
+            long t = ((Long) e[1]).longValue();
+            if (now - t < POOL_MAX_AGE && poolAlive(s)) return s;
+            poolClose(s);
+        }
+    }
+
+    private void clearSockPool() {
+        synchronized (sockPool) {
+            for (int i = 0; i < sockPool.size(); i++) poolClose((Socket) sockPool.get(i)[0]);
+            sockPool.clear();
+        }
+    }
+
+    private void refillPool() {
+        if (refilling || stop) return;
+        refilling = true;
+        pool.execute(new Runnable() {
+            public void run() {
+                try {
+                    while (!stop && System.currentTimeMillis() - lastConnectAt < POOL_IDLE_AFTER) {
+                        int have;
+                        synchronized (sockPool) {
+                            long now = System.currentTimeMillis();
+                            for (int i = sockPool.size() - 1; i >= 0; i--) {
+                                if (now - ((Long) sockPool.get(i)[1]).longValue() >= POOL_MAX_AGE) {
+                                    poolClose((Socket) sockPool.get(i)[0]);
+                                    sockPool.remove(i);
+                                }
+                            }
+                            have = sockPool.size();
+                        }
+                        if (have >= POOL_SIZE) break;
+                        Socket s = openAuthed();
+                        if (s == null) break;
+                        synchronized (sockPool) {
+                            sockPool.add(new Object[] {s, Long.valueOf(System.currentTimeMillis())});
+                        }
+                    }
+                } finally {
+                    refilling = false;
+                }
+            }
+        });
+    }
+
+    /** Koneksi ke HP yang sudah lewat greeting + auth; tinggal kirim request CONNECT. */
+    private Socket openAuthed() {
         Socket s = new Socket();
         try {
             s.setTcpNoDelay(true);
-            Network wn = wifi;
-            if (wn != null) wn.bindSocket(s); // paksa lewat WiFi hotspot
+            bindWifi(s);
+            s.connect(new InetSocketAddress(srvHost, srvPort), 3000);
+            s.setSoTimeout(4000);
+            InputStream in = s.getInputStream();
+            OutputStream out = s.getOutputStream();
+            boolean auth = user.length() > 0;
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            if (auth) {
+                byte[] u = user.getBytes("UTF-8");
+                byte[] w = pass.getBytes("UTF-8");
+                bo.write(new byte[] {5, 1, 2}, 0, 3);
+                bo.write(1);
+                bo.write(u.length);
+                bo.write(u, 0, u.length);
+                bo.write(w.length);
+                bo.write(w, 0, w.length);
+            } else {
+                bo.write(new byte[] {5, 1, 0}, 0, 3);
+            }
+            out.write(bo.toByteArray());
+            out.flush();
+            if (rdb(in) != 5) throw new IOException("bukan SOCKS5");
+            if (rdb(in) != (auth ? 2 : 0)) throw new IOException("metode auth ditolak");
+            if (auth) {
+                rdb(in);
+                if (rdb(in) != 0) throw new IOException("username/password salah");
+            }
+            return s;
+        } catch (Exception e) {
+            poolClose(s);
+            return null;
+        }
+    }
+
+    private Socket socksConnect(int ip, int port) throws IOException {
+        lastConnectAt = System.currentTimeMillis();
+        Socket p = takePooled();
+        refillPool();
+        if (p != null) {
+            try {
+                byte[] rq = new byte[] {5, 1, 0, 1,
+                        (byte) (ip >>> 24), (byte) (ip >>> 16), (byte) (ip >>> 8), (byte) ip,
+                        (byte) (port >> 8), (byte) port};
+                p.setSoTimeout(12000);
+                OutputStream o = p.getOutputStream();
+                o.write(rq);
+                o.flush();
+                InputStream in = p.getInputStream();
+                rdb(in);
+                int rep = rdb(in);
+                rdb(in);
+                int at = rdb(in);
+                int sk = (at == 1) ? 6 : (at == 4) ? 18 : rdb(in) + 2;
+                readFully(in, sk);
+                if (rep != 0) {
+                    poolClose(p);
+                    throw new IOException("SOCKS reply " + rep);
+                }
+                p.setSoTimeout(0);
+                return p;
+            } catch (IOException e) {
+                poolClose(p);
+                String m = String.valueOf(e.getMessage());
+                if (m.startsWith("SOCKS reply")) throw e; // penolakan sungguhan, jangan diulang
+                // koneksi pool basi -> jalur biasa di bawah
+            }
+        }
+        return socksConnectFresh(ip, port);
+    }
+
+    private Socket socksConnectFresh(int ip, int port) throws IOException {
+        Socket s = new Socket();
+        try {
+            s.setTcpNoDelay(true);
+            bindWifi(s); // paksa lewat WiFi hotspot / WiFi Direct
             s.connect(new InetSocketAddress(srvHost, srvPort), 8000);
             s.setSoTimeout(12000);
             InputStream in = s.getInputStream();
@@ -749,6 +917,7 @@ public class VpnClientService extends VpnService {
         ArrayList<UdpFlow> ua = new ArrayList<UdpFlow>(udpTable.values());
         for (UdpFlow u : ua) u.close();
         udpTable.clear();
+        clearSockPool();
         try {
             if (cm != null && wcb != null) cm.unregisterNetworkCallback(wcb);
         } catch (Exception e) {

@@ -182,11 +182,13 @@ public class Socks5Server {
      * diteruskan lewat socket yang di-bind ke jaringan seluler. Hidup selama TCP kontrol terbuka.
      */
     private void udpAssociate(final Socket c, OutputStream out) throws IOException {
+        if (ProxyService.cellular == null) throw new IOException("data seluler belum siap");
         final DatagramSocket relay = new DatagramSocket();
         final DatagramSocket outS = new DatagramSocket();
         try {
             Network net = ProxyService.cellular;
-            if (net != null) net.bindSocket(outS);
+            if (net == null) throw new IOException("data seluler belum siap");
+            net.bindSocket(outS); // wajib seluler, tidak pernah jatuh ke WiFi
             relay.setReceiveBufferSize(262144);
             outS.setReceiveBufferSize(262144);
             final int rport = relay.getLocalPort();
@@ -300,7 +302,8 @@ public class Socks5Server {
         Object[] e = dns.get(host);
         if (e != null && ((Long) e[0]).longValue() > now) return (InetAddress[]) e[1];
         Network net = ProxyService.cellular;
-        InetAddress[] addrs = (net != null) ? net.getAllByName(host) : InetAddress.getAllByName(host);
+        if (net == null) throw new IOException("data seluler belum siap");
+        InetAddress[] addrs = net.getAllByName(host);
         // IPv4 dulu (jaringan seluler sering tanpa IPv6 -> hindari timeout 8 detik)
         InetAddress[] sorted = new InetAddress[addrs.length];
         int k = 0;
@@ -313,12 +316,13 @@ public class Socks5Server {
 
     private Socket connect(String host, int dport) throws IOException {
         Network net = ProxyService.cellular;
+        if (net == null) throw new IOException("data seluler belum siap");
         InetAddress[] addrs = resolve(host);
         IOException last = null;
         for (int i = 0; i < addrs.length; i++) {
             Socket s = new Socket();
             try {
-                if (net != null) net.bindSocket(s);
+                net.bindSocket(s);
                 s.setTcpNoDelay(true);
                 s.setReceiveBufferSize(BUF);
                 s.setSendBufferSize(BUF);

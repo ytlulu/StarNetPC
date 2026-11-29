@@ -41,7 +41,10 @@ public class MainActivity extends Activity {
     private static final int GHOST_BG = Color.parseColor("#0FFFFFFF");
     private static final int GHOST_STROKE = Color.parseColor("#2EFFFFFF");
 
-    private Button btnS, btnC;
+    private Button btnS, btnC, btnW, btnBand;
+    private WpsLink wps;
+    private String wpsHost = null; // host HP sumber saat tersambung lewat WPS (WiFi Direct)
+    private boolean wpsBusy = false;
     private EditText etName, etPass;
     private SharedPreferences sp;
     private TextView tv;
@@ -141,6 +144,23 @@ public class MainActivity extends Activity {
         etPass = field(this, sp(), "wpass", "starnett123", density, true);
         cardShare.addView(etPass);
         cardShare.addView(gap(density, 14));
+        btnBand = ghostButton(this, "", density);
+        btnBand.setTextSize(12);
+        btnBand.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                int cur = sp().getInt("band", 1);
+                int nx = (cur == 1) ? 2 : (cur == 2) ? 0 : 1; // 2.4 -> 5 -> otomatis -> 2.4
+                sp().edit().putInt("band", nx).commit();
+                updateBandButton();
+                if (ProxyService.running) {
+                    Toast.makeText(MainActivity.this, "Berlaku setelah BAGIKAN dihentikan lalu dimulai lagi",
+                            Toast.LENGTH_LONG).show();
+                }
+            }
+        });
+        updateBandButton();
+        cardShare.addView(btnBand);
+        cardShare.addView(gap(density, 10));
         btnS = primaryButton(this, "MULAI BAGIKAN", density);
         btnS.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
@@ -155,7 +175,7 @@ public class MainActivity extends Activity {
         LinearLayout cardConnect = card(density);
         cardConnect.addView(sectionLabel("SAMBUNG \u00b7 HP PENERIMA", density));
         TextView hint = new TextView(this);
-        hint.setText("Sambungkan dulu ke WiFi hotspot HP sumber, lalu tekan tombol di bawah.");
+        hint.setText("Sambungkan dulu ke WiFi hotspot HP sumber, lalu tekan CONNECT. Kalau WiFi-nya tidak muncul di daftar, pakai tombol WPS.");
         hint.setTextColor(TEXT_MUTED);
         hint.setTextSize(12);
         hint.setPadding(0, 0, 0, (int) (12 * density));
@@ -167,6 +187,15 @@ public class MainActivity extends Activity {
             }
         });
         cardConnect.addView(btnC);
+        cardConnect.addView(gap(density, 10));
+        btnW = ghostButton(this, "SAMBUNG LEWAT WPS", density);
+        btnW.setTextSize(13);
+        btnW.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                startWps();
+            }
+        });
+        cardConnect.addView(btnW);
         content.addView(cardConnect);
         content.addView(gap(density, 10));
 
@@ -464,6 +493,7 @@ public class MainActivity extends Activity {
         Intent i = new Intent(this, ProxyService.class);
         i.putExtra("wname", "DIRECT-SS-" + cleanName());
         i.putExtra("wpass", etPass.getText().toString());
+        i.putExtra("band", sp().getInt("band", 1));
         return i;
     }
 
@@ -474,6 +504,15 @@ public class MainActivity extends Activity {
             return;
         }
         if (!validShare()) return;
+        if (ProxyService.wifiStaConnected(this)) {
+            Toast.makeText(this, "HP sumber tidak boleh tersambung ke WiFi. Putuskan WiFi-nya dulu "
+                    + "(WiFi tetap boleh menyala), lalu mulai bagikan lagi.", Toast.LENGTH_LONG).show();
+            try {
+                startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS));
+            } catch (Exception e) {
+            }
+            return;
+        }
         if (Build.VERSION.SDK_INT >= 23
                 && checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[] {Manifest.permission.ACCESS_FINE_LOCATION}, 8);
@@ -482,13 +521,69 @@ public class MainActivity extends Activity {
         startSvc(shareIntent());
     }
 
+    private void updateBandButton() {
+        int b = sp().getInt("band", 1);
+        btnBand.setText(b == 1 ? "Pita WiFi: 2.4 GHz (terlihat di HP lama)"
+                : b == 2 ? "Pita WiFi: 5 GHz (cepat, HP penerima harus mendukung)"
+                : "Pita WiFi: Otomatis (dipilih Android)");
+    }
+
+    /** Sambung ke HP sumber lewat WiFi Direct + WPS, lalu langsung nyalakan VPN. */
+    private void startWps() {
+        if (VpnClientService.running) {
+            Toast.makeText(this, "Hentikan CONNECT dulu", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (wpsBusy) {
+            if (wps != null) wps.stop(true);
+            wpsBusy = false;
+            btnW.setText("SAMBUNG LEWAT WPS");
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 23
+                && checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[] {Manifest.permission.ACCESS_FINE_LOCATION}, 9);
+            return;
+        }
+        wpsBusy = true;
+        btnW.setText("Mencari... (tekan untuk batal)");
+        wps = new WpsLink(this, new WpsLink.Listener() {
+            public void onStatus(String st) {
+                btnW.setText(st.length() > 40 ? st.substring(0, 40) + "..." : st);
+            }
+
+            public void onConnected(String goHost) {
+                wpsBusy = false;
+                wpsHost = goHost;
+                btnW.setText("SAMBUNG LEWAT WPS");
+                Toast.makeText(MainActivity.this, "WPS tersambung ke " + goHost, Toast.LENGTH_SHORT).show();
+                Intent p = VpnService.prepare(MainActivity.this);
+                if (p != null) {
+                    startActivityForResult(p, 7);
+                } else {
+                    startVpn();
+                }
+            }
+
+            public void onFailed(String why) {
+                wpsBusy = false;
+                wpsHost = null;
+                btnW.setText("SAMBUNG LEWAT WPS");
+                Toast.makeText(MainActivity.this, why, Toast.LENGTH_LONG).show();
+            }
+        });
+        wps.start();
+    }
+
     private void toggleConnect() {
         if (VpnClientService.running) {
             VpnClientService.requestStop();
             stopService(new Intent(this, VpnClientService.class));
+            if (wpsHost != null && wps != null) wps.disconnect();
+            wpsHost = null;
             return;
         }
-        if (gateway() == null) {
+        if (gateway() == null && wpsHost == null) {
             // belum tersambung ke WiFi hotspot HP sumber -> langsung buka WiFi Settings
             Toast.makeText(this, "Sambungkan dulu ke WiFi hotspot HP sumber", Toast.LENGTH_LONG).show();
             startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS));
@@ -503,10 +598,11 @@ public class MainActivity extends Activity {
     }
 
     private void startVpn() {
-        String host = gateway();
+        String host = (wpsHost != null) ? wpsHost : gateway();
         if (host == null) return;
         Intent i = new Intent(this, VpnClientService.class);
         i.putExtra("host", host);
+        i.putExtra("p2p", wpsHost != null);
         startSvc(i);
     }
 
@@ -519,6 +615,12 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onDestroy() {
+        if (wps != null && wps.isActive()) wps.stop(false); // lepas receiver; koneksi yang sudah jadi tetap
+        super.onDestroy();
+    }
+
+    @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
         if (req == 7 && res == RESULT_OK) startVpn();
@@ -527,6 +629,13 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int req, String[] perms, int[] res) {
         super.onRequestPermissionsResult(req, perms, res);
+        if (req == 9) {
+            if (res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED) {
+                startWps();
+            } else {
+                Toast.makeText(this, "Izin Lokasi dibutuhkan untuk WiFi Direct", Toast.LENGTH_LONG).show();
+            }
+        }
         if (req == 8) {
             if (res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED) {
                 startSvc(shareIntent());

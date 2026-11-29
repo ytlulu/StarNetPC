@@ -25,6 +25,19 @@ Push tag `v1.2` (dst.) untuk menaruh keduanya di halaman **Releases**.
   buffer maksimal, wake lock + WiFi lock latensi rendah (Android) aktif otomatis. Tidak ada lagi auto-stop baterai.
 - **Windows serba otomatis.** Kolom IP manual dan pilihan WiFi Direct/USB dihapus. Aplikasi mencari HP sumber sendiri:
   HP terakhir yang berhasil → WiFi Direct (192.168.49.1) / gateway → kabel USB (adb). Tinggal tekan **SAMBUNG**.
+- **Pool koneksi (TCP lebih cepat).** Windows dan HP penerima menyiapkan beberapa koneksi ke HP sumber yang sudah
+  lewat TCP connect + login, jadi tiap koneksi baru hemat 1 round-trip. Pool hanya aktif saat ada lalu lintas,
+  dan koneksi yang menganggur dibuang sebelum 15 detik (batas server HP).
+- **UDP di Windows (SOCKS5 UDP ASSOCIATE).** Proxy lokal `127.0.0.1:<port>` sekarang menerima UDP ASSOCIATE dan
+  meneruskannya ke relay UDP di HP sumber. Hanya lewat **WiFi Direct**: kabel USB (adb forward) cuma TCP, jadi
+  aplikasi diberi tahu "tidak didukung". Aplikasi harus mendukung SOCKS5 UDP; UDP seluruh sistem butuh driver TUN (belum ada).
+- **WiFi tidak muncul di HP lama (Android 11 -> Android 9).** HP sumber sekarang mengunci grup WiFi Direct ke
+  **2.4 GHz**. Tombol "Pita WiFi" di kartu bagikan berputar: 2.4 GHz (bawaan) → 5 GHz (lebih cepat, HP penerima harus mendukung) → Otomatis.
+- **Mode WPS di HP penerima.** Tombol **SAMBUNG LEWAT WPS** mencari HP sumber lewat WiFi Direct dan menyambung
+  tanpa nama/password WiFi, lalu menyalakan VPN. Terima undangan yang muncul di HP sumber.
+- **HP sumber wajib pakai data seluler.** WiFi boleh menyala (untuk WiFi Direct) tapi tidak boleh tersambung ke
+  WiFi mana pun: bagikan ditolak bila HP masih tersambung WiFi, dan berhenti otomatis bila tersambung saat berjalan.
+  Koneksi keluar (TCP, UDP, DNS, ping) selalu diikat ke jaringan seluler dan tidak pernah jatuh ke WiFi.
 - Versi 1.5.
 
 ## Fitur v1.4
